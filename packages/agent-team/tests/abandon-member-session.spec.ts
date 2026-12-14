@@ -518,6 +518,44 @@ describe('fresh-session recovery over a paused address', () => {
     expect(boot.ctx.agentTeam.memberModelTarget({ memberId: memberId2, workspaceId: boot.workspaceId }).application.kind).not.toBe('paused')
   })
 
+  it('refuses a cold address whose old attempt left durable pending input, leaving the Binding untouched', async () => {
+    // A real cold state: the first boot creates the Member and the paused attempt, then goes away. The
+    // second boot reopens the same ledger with no live Agent for the address, which is exactly the shape
+    // a Host restart leaves behind.
+    const adapter = new ScriptedAdapter()
+    const first = await bootMemberHarness(adapter, 'jsonl', undefined, false, 'sqlite')
+    boots.push(first)
+    const added = await first.ctx.agentTeam.addMember({
+      requestId: requestId('abandon-cold'), workspaceId: first.workspaceId,
+      handle: 'abandon-cold', description: 'Cold address', presetId: 'team-member', projectRefs: [],
+    })
+    const memberId2 = added.status.member.memberId
+    const ledger = (first.ctx.agentTeam as unknown as { requireLedger(): AgentTeamLedger }).requireLedger()
+    const binding = ledger.executionBindingOf(memberId2, first.workspaceId)!
+    const attemptId = 'attempt:abandon-cold'
+    await ledger.recordRouteAdmissionPrepared({
+      actor: agentTeamHostActor(),
+      attempt: {
+        attemptId, memberId: memberId2, sessionId: binding.currentSessionId,
+        targetVersion: 0, intent: { provider: 'mock', model: 'pinned' }, route: { provider: 'mock', model: 'pinned' },
+      },
+      workspaceId: first.workspaceId, phase: 'first', sessionCutoffSeq: 1, turn: 1, step: 1, pendingMessageIds: ['message:cold-pending'],
+    })
+    await ledger.recordRouteAdmissionPaused({ actor: agentTeamHostActor(), attemptId, stage: 'commit-unknown', detail: 'prepared and never closed' })
+    // The first Host stays alive but this second one is a separate Host over the same durable ledger, with
+    // no live Agent of its own for the address: the cold shape a restart leaves.
+    const boot = await bootMemberHarness(adapter, 'jsonl', { root: first.root }, false, 'sqlite')
+    boots.push(boot)
+    const reopened = (boot.ctx.agentTeam as unknown as { requireLedger(): AgentTeamLedger }).requireLedger()
+    expect(reopened.routeAttemptStates().get(attemptId)?.status).toBe('paused')
+    const held = reopened.executionBindingOf(memberId2, boot.workspaceId)!
+    const result = await boot.ctx.agentTeam.abandonMemberSession({ requestId: requestId('abandon-cold-session'), memberId: memberId2, workspaceId: boot.workspaceId })
+    expect(result).toEqual({ kind: 'rejected', reason: 'pending-input-uncanceled' })
+    // The Binding did not move and the pause still stands: no successor was bound over replayable input.
+    expect(reopened.executionBindingOf(memberId2, boot.workspaceId)).toEqual(held)
+    expect(reopened.routeAttemptStates().get(attemptId)?.status).toBe('paused')
+  })
+
   it('answers a typed refusal for an address with nothing open to abandon', async () => {
     const adapter = new ScriptedAdapter()
     const boot = await bootMemberHarness(adapter, 'jsonl', undefined, false, 'sqlite')
