@@ -444,3 +444,37 @@ describe('a legacy target with no version offers no fence to submit on', () => {
     expect(enabled.disabled).toBe(false)
   })
 })
+
+describe('a settled profile application is re-read, never inferred', () => {
+  it('reads the Host again only when the presence change names this Workspace', async () => {
+    const calls: RecordedCall[] = []
+    const listeners: Array<{ scope: { kind: string; workspaceId?: string }; fire: () => void }> = []
+    const subscribe = (scope: { kind: string; workspaceId?: string }, listener: () => void) => {
+      listeners.push({ scope, fire: listener })
+      return () => { listeners.splice(listeners.findIndex(entry => entry.fire === listener), 1) }
+    }
+    const service = new ProfileAuthoringService(remote({}, calls), () => 'req-1' as AgentTeamRequestId)
+    const view = render(<MemberProfileSection
+      service={service}
+      memberId={memberId}
+      workspaceId={workspaceId}
+      subscribeChanges={subscribe as never}
+      t={t}
+    />)
+    await waitFor(() => { expect(calls.some(call => call.name === 'memberProfileActual')).toBe(true) })
+    const readsBefore = calls.filter(call => call.name === 'memberProfileActual').length
+    expect(listeners).toHaveLength(1)
+    expect(listeners[0]?.scope).toStrictEqual({ kind: 'presence', workspaceId })
+    // The event itself carries no values; the listener is a read trigger and nothing else.
+    listeners[0]?.fire()
+    await waitFor(() => {
+      expect(calls.filter(call => call.name === 'memberProfileActual').length).toBe(readsBefore + 1)
+      expect(calls.filter(call => call.name === 'memberDesiredProfile').length).toBeGreaterThan(1)
+    })
+    // Positive control: without the signal nothing re-reads, so the cell is not green on a timer.
+    const readsAfter = calls.filter(call => call.name === 'memberProfileActual').length
+    await new Promise(resolve => setTimeout(resolve, 5))
+    expect(calls.filter(call => call.name === 'memberProfileActual').length).toBe(readsAfter)
+    view.unmount()
+  })
+})

@@ -268,6 +268,35 @@ describe('profile application at the turn boundary', () => {
     expect(observed).toStrictEqual([true])
   })
 
+  it('announces the settled application once, whether it succeeded or failed', async () => {
+    const succeeded = eventStub()
+    const settled: string[] = []
+    installProfileApplication(succeeded.agent, {
+      applyForTurn: async () => { await Promise.resolve() },
+      onFinished: () => { settled.push('ok') },
+    })
+    succeeded.emit('turn/start', 1)
+    await succeeded.assemble()
+    expect(settled).toStrictEqual(['ok'])
+    // The same turn is one application: a second assembly announces nothing new.
+    await succeeded.assemble()
+    expect(settled).toStrictEqual(['ok'])
+
+    const failed = eventStub()
+    const failedSettled: string[] = []
+    const failures: unknown[] = []
+    installProfileApplication(failed.agent, {
+      applyForTurn: async () => { throw new Error('installer refused') },
+      onFailure: error => { failures.push(error) },
+      onFinished: () => { failedSettled.push('settled') },
+    })
+    failed.emit('turn/start', 1)
+    await failed.assemble()
+    // A failed installer is still a finished attempt: the page must learn that it finished, not only that it failed.
+    expect(failures).toHaveLength(1)
+    expect(failedSettled).toStrictEqual(['settled'])
+  })
+
   it('applies nothing for a preview that opens no turn', async () => {
     const stub = eventStub()
     let applied = 0
