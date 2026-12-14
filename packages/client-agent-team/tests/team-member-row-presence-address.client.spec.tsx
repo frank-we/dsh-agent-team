@@ -33,7 +33,8 @@ type ImportProps = Parameters<typeof TeamAgentImport>[0]
 
 const READING = 'w1' as Workspace
 const ORIGIN = 'w2' as Workspace
-const ORIGIN_FAILURE: AgentTeamMemberDiagnostic = { class: 'runtime', detail: 'origin-address-failure' }
+// The two ends fail with different classes, so the phrase a row prints names which address it read.
+const ORIGIN_FAILURE: AgentTeamMemberDiagnostic = { class: 'activation', detail: 'origin-address-failure' }
 const READING_FAILURE: AgentTeamMemberDiagnostic = { class: 'runtime', detail: 'reading-address-failure' }
 
 /** The real dictionary, so a label assertion reads the words a User reads rather than the key behind them. */
@@ -133,12 +134,12 @@ describe('a Project owner row reads the address the reader stands in', () => {
     const container = renderOwners([row({ memberId: 'member:owner', handle: 'owner', projection: healthyHere })], ['member:owner'])
     const label = rowLabel(container, 'owner')
     expect(label).toBe('可用')
-    expect(label).not.toContain('origin-address-failure')
+    expect(label).not.toContain(zh.blockerActivation)
   })
 
   it('borrows this address own diagnostic when this address is the one failing', () => {
     const container = renderOwners([row({ memberId: 'member:owner', handle: 'owner', projection: failingHere })], ['member:owner'])
-    expect(rowLabel(container, 'owner')).toBe('错误: reading-address-failure')
+    expect(rowLabel(container, 'owner')).toBe(`错误: ${zh.blockerRuntime}`)
   })
 })
 
@@ -147,12 +148,12 @@ describe('an addable Project owner row reads the same address', () => {
     const container = renderOwners([row({ memberId: 'member:candidate', handle: 'candidate', projection: healthyHere })], [])
     const label = rowLabel(container, 'candidate')
     expect(label).toBe('可用')
-    expect(label).not.toContain('origin-address-failure')
+    expect(label).not.toContain(zh.blockerActivation)
   })
 
   it('borrows this address own diagnostic when this address is the one failing', () => {
     const container = renderOwners([row({ memberId: 'member:candidate', handle: 'candidate', projection: failingHere })], [])
-    expect(rowLabel(container, 'candidate')).toBe('错误: reading-address-failure')
+    expect(rowLabel(container, 'candidate')).toBe(`错误: ${zh.blockerRuntime}`)
   })
 })
 
@@ -177,6 +178,6 @@ describe('the import list keeps the aggregate, because those Members are not in 
       />,
     ).container
     await waitFor(() => expect(rowLabel(container, 'catalog')).not.toBeNull())
-    expect(rowLabel(container, 'catalog')).toBe('错误: origin-address-failure')
+    expect(rowLabel(container, 'catalog')).toBe(`错误: ${zh.blockerActivation}`)
   })
 })

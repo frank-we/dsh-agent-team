@@ -16,7 +16,7 @@
  * natural model failure happened, and nothing here runs the browser lane.
  */
 
-import { afterEach, expect, it } from 'vitest'
+import { afterEach, describe, expect, it } from 'vitest'
 
 import { createUserMessage } from '@deepseek-ai/dsh-llm'
 import { SessionId } from '@deepseek-ai/dsh-session'
@@ -322,4 +322,34 @@ it('no Member-level diagnostic mirror survives the migration', async () => {
   expect(w.module(), 'the keyed Module is the only store').toBeDefined()
   expect((w.team as unknown as { memberFailures?: unknown }).memberFailures,
     'the old Member-level map has left the Host, so no read can be served by it').toBeUndefined()
+})
+
+/**
+ * A Member can be blocked for several reasons at once. The row states every one of
+ * them with its own slot, so an orphaned preset can no longer be the only reason a
+ * person ever sees while a paused route is the thing that stopped the turn.
+ */
+describe('a row states every blocking reason it holds', () => {
+  it('reports each stored slot once and keeps the single `diagnostic` as the first', async () => {
+    const w = await world('multi-slot')
+    const port = w.module()
+    // A construction, not a discovered state: no real instance reached both of
+    // these at once, and the ledger before and after this write is what a reader
+    // has to compare if they doubt it.
+    port.set(w.key, 'routePause', {
+      class: 'route-admission-paused', detail: 'the frozen route\'s context capacity is unknown', code: 'CAPACITY_UNKNOWN',
+    })
+    port.set(w.key, 'compactionBudget', { class: 'runtime', detail: 'the tool-result prune failed on this address' })
+    const row = w.row()
+    expect(row.diagnostic?.class, 'the single field keeps the first reason in row order').toBe('route-admission-paused')
+    expect(row.diagnostics?.map(entry => entry.slot), 'and the list carries both, each once')
+      .toEqual(['routePause', 'compactionBudget'])
+    const paused = row.diagnostics?.find(entry => entry.slot === 'routePause')
+    expect(paused).toMatchObject({ memberId: w.memberId, workspaceId: w.key.workspaceId, origin: 'slot', code: 'CAPACITY_UNKNOWN' })
+    // Clearing one reason leaves the other; the row is not a single-slot store.
+    port.clear(w.key, 'routePause')
+    const after = w.row()
+    expect(after.diagnostic?.class).toBe('runtime')
+    expect(after.diagnostics, 'one reason keeps exactly the shape it always had').toBeUndefined()
+  })
 })

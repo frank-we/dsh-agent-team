@@ -11,6 +11,7 @@ import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import { cleanup, fireEvent, waitFor, within } from '@testing-library/react'
 import { usePinnedBrowserLanguages } from '@deepseek-ai/dsh-client-test-runtime'
 import { runtimeWithTeam } from './harness.tsx'
+import { zh } from '../src/client/locales.ts'
 
 usePinnedBrowserLanguages('zh-CN')
 afterEach(cleanup)
@@ -98,7 +99,8 @@ describe('the Member row speaks for the Workspace it is drawn in', () => {
     await b.view.findByText('builder')
     // The block is the only door to the remote now: the row menu carries no recovery entry.
     const block = b.view.container.querySelector('[data-execution-recovery]') as HTMLElement
-    fireEvent.click(block.querySelectorAll('button')[0]!)
+    // By name: the block also carries each reason's technical-detail disclosure, which is not an action.
+    fireEvent.click(within(block).getByRole('button', { name: zh.executionRetry }))
     const alert = await b.view.findByRole('alert')
     expect(alert.textContent).toContain('已重试，成员仍不可用')
     await b.runtime.dispose()
@@ -127,7 +129,7 @@ describe('the Member row speaks for the Workspace it is drawn in', () => {
     await b.view.findByText('builder')
     // The block is the only door to the remote now: the row menu carries no recovery entry.
     const block = b.view.container.querySelector('[data-execution-recovery]') as HTMLElement
-    fireEvent.click(block.querySelectorAll('button')[0]!)
+    fireEvent.click(within(block).getByRole('button', { name: zh.executionRetry }))
     await waitFor(() => { expect(b.view.getByRole('button', { name: '打开 builder 的会话' }).hasAttribute('disabled')).toBe(false) })
     expect(b.view.queryByRole('alert'), 'a recovered address owes no alert').toBeNull()
     await b.runtime.dispose()

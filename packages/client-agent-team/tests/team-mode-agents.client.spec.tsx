@@ -19,7 +19,9 @@ const blockOf = (view: { container: HTMLElement }, memberId: string): HTMLElemen
   if (block === undefined) throw new Error(`no recovery block for ${memberId}`)
   return block
 }
-const retryButton = (block: HTMLElement): HTMLElement => block.querySelectorAll('button')[0] as HTMLElement
+// The block also carries each reason's technical-detail disclosure, so the actions are addressed as their own set.
+const actionsOf = (block: HTMLElement): HTMLElement => block.querySelector('[data-recovery-actions]') as HTMLElement
+const retryButton = (block: HTMLElement): HTMLElement => actionsOf(block).querySelectorAll('button')[0] as HTMLElement
 
 usePinnedBrowserLanguages('zh-CN')
 afterEach(cleanup)
@@ -158,8 +160,9 @@ describe('Team agent surfaces', () => {
     expect(await b.view.findByText('builder')).toBeTruthy()
     expect(b.view.getByRole('img', { name: '可用' })).toBeTruthy()
     expect(b.view.getByRole('img', { name: '工作中' })).toBeTruthy()
-    expect(b.view.getByRole('img', { name: '错误: model failed' })).toBeTruthy()
-    expect(b.view.getByRole('img', { name: '不可用: preset missing' })).toBeTruthy()
+    expect(b.view.getByRole('img', { name: `错误: ${zh.blockerRuntime}` })).toBeTruthy()
+    // The row's phrase is the class's own words, never the Host's mechanism detail.
+    expect(b.view.getByRole('img', { name: `不可用: ${zh.blockerPresetTitle}` })).toBeTruthy()
     expect(b.members).toHaveBeenCalledWith({ workspaceId: 'w1' })
 
     const addAgentTrigger = b.view.getByRole('button', { name: '添加 Agent' })
@@ -343,7 +346,7 @@ describe('Team agent surfaces', () => {
     // button in each routes through the same Host remote the error rows use.
     for (const handle of ['stopped-flush', 'stopped-read']) {
       const block = blockOf(b.view, `member:${handle}`)
-      expect(within(block).getAllByRole('button')).toHaveLength(2)
+      expect(within(actionsOf(block)).getAllByRole('button')).toHaveLength(2)
       fireEvent.click(retryButton(block))
       await waitFor(() => {
         expect(b.recoverMember).toHaveBeenCalledWith(expect.objectContaining({ memberId: `member:${handle}` }))
@@ -383,7 +386,7 @@ describe('Team agent surfaces', () => {
     // gets its own word: never "restart", which claims a previous run that row never had. Both assertions ride one
     // cell, so the entry cannot drift onto a row it does not describe.
     expect(recoveryMembers(b.view)).toContain('member:offline')
-    expect(within(blockOf(b.view, 'member:offline')).getAllByRole('button')).toHaveLength(2)
+    expect(within(actionsOf(blockOf(b.view, 'member:offline'))).getAllByRole('button')).toHaveLength(2)
     fireEvent.click(retryButton(blockOf(b.view, 'member:offline')))
     await waitFor(() => {
       expect(b.recoverMember).toHaveBeenCalledWith(expect.objectContaining({ workspaceId: 'w1', memberId: 'member:offline' }))
@@ -478,7 +481,7 @@ describe('Team agent surfaces', () => {
     })
     fireEvent.click(b.view.getByRole('button', { name: 'fresh 的操作' }))
     fireEvent.click(await within(document.body).findByRole('menuitem', { name: '在此 Workspace 启动' }))
-    await waitFor(() => { expect(b.view.getByText('启动已执行，该址仍不可用：preset missing')).toBeTruthy() })
+    await waitFor(() => { expect(b.view.getByText(zh.startAgentStillUnavailable.replace('{diagnostic}', zh.blockerPresetTitle))).toBeTruthy() })
     // 6d: a transport rejection under the start word reports the start failure line, not the operator's. The row is
     // put back to its unstarted shape first — the entry only exists there — and the panel re-reads it. That re-read
     // does not clear 6c's notice (a row's alert is replaced by its next attempt, not by a fresh view), so the check
@@ -492,7 +495,7 @@ describe('Team agent surfaces', () => {
     const retryEntry = await within(document.body).findByRole('menuitem', { name: '在此 Workspace 启动' })
     fireEvent.click(retryEntry)
     await waitFor(() => { expect(b.view.getByText('启动执行失败：connection lost')).toBeTruthy() })
-    expect(b.view.queryByText('启动已执行，该址仍不可用：preset missing')).toBeNull()
+    expect(b.view.queryByText(zh.startAgentStillUnavailable.replace('{diagnostic}', zh.blockerPresetTitle))).toBeNull()
     await b.runtime.dispose()
   })
 
@@ -611,7 +614,7 @@ describe('Team agent surfaces', () => {
     const elsewhere = await runtimeWithTeam({ mode: 'team', workspaceId: 'w2' })
     elsewhere.members.mockImplementation(async () => ({ ok: true, value: [failing(elsewhere)] }))
     expect(await elsewhere.view.findByText('builder')).toBeTruthy()
-    expect(elsewhere.view.queryByRole('img', { name: /model failed/ }), 'B never borrows A\u2019s failure').toBeNull()
+    expect(elsewhere.view.queryByRole('img', { name: `错误: ${zh.blockerRuntime}` }), 'B never borrows A\u2019s failure').toBeNull()
     // Half two's own knife: the same read must carry no diagnostic at all, not merely fail to print one.
     expect(memberExecutionView(failing(elsewhere) as never, 'w2' as never).diagnostic).toBeUndefined()
     expect(elsewhere.view.getByText('尚未在此 Workspace 开始')).toBeTruthy()
@@ -652,7 +655,7 @@ describe('Team agent surfaces', () => {
       }] }))
       expect(await b.view.findByText('builder')).toBeTruthy()
       // The failure itself is still shown; only the location stays unsaid.
-      expect(b.view.getByRole('img', { name: /model failed/ })).toBeTruthy()
+      expect(b.view.getByRole('img', { name: `错误: ${zh.blockerRuntime}` })).toBeTruthy()
       expect(b.view.queryByText('错误在另一个 Workspace 的会话里')).toBeNull()
       await b.runtime.dispose()
     }
@@ -1121,16 +1124,17 @@ describe('Team create dialog route pre-check', () => {
     const [addressMember, addressWorkspace] = address.split(' · ')
     expect(addressMember).toContain('paused')
     expect(addressWorkspace?.length ?? 0).toBeGreaterThan(0)
-    // The read-only half quotes the Host: class label, its own words, and when it saw them.
+    // The read-only half states the reason in the interface's words: class label, its short phrase, and when it saw them.
     const progress = block.querySelector('[data-recovery-progress]')!.textContent ?? ''
-    expect(progress).toContain(detail)
+    expect(progress).toContain(zh.blockerPaused)
+    expect(progress).not.toContain(detail)
     expect(progress).toContain('2026-12-11T07:30:00.000Z')
     expect(progress).toContain(zh.riskClassRouteAdmissionPaused)
     // Two named actions and no third; both are real now that 208 built the discard operation, so neither hides
     // behind a "not implemented" line.
-    const discard = within(block).getByRole('button', { name: zh.executionDiscard }) as HTMLButtonElement
+    const discard = within(actionsOf(block)).getByRole('button', { name: zh.executionDiscard }) as HTMLButtonElement
     expect(discard.disabled).toBe(false)
-    const buttons = within(block).getAllByRole('button')
+    const buttons = within(actionsOf(block)).getAllByRole('button')
     expect(buttons).toHaveLength(2)
     expect(buttons.filter(button => !(button as HTMLButtonElement).disabled)).toHaveLength(2)
 

@@ -11,6 +11,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 vi.setConfig({ testTimeout: 30_000 })
 import { cleanup, fireEvent, waitFor } from '@testing-library/react'
 import { runtimeWithTeam } from './harness.tsx'
+import { zh } from '../src/client/locales.ts'
 
 afterEach(cleanup)
 beforeEach(() => {
@@ -41,7 +42,7 @@ function riskText(b: Runtime): string[] {
 
 /** One roster row whose aggregate comes from the origin address and whose projection belongs to the reading one. */
 function twoAddressRow(b: Runtime, originDiagnostic: string, projection: Projection | undefined): AddressRow {
-  const origin = b.status('member:builder', ORIGIN, 'builder', 'error', { class: 'runtime', detail: originDiagnostic })
+  const origin = b.status('member:builder', ORIGIN, 'builder', 'error', { class: 'activation', detail: originDiagnostic })
   const { execution: _dropped, ...rest } = origin
   return {
     ...rest,
@@ -72,7 +73,7 @@ describe('risk row reads the address the reader stands in', () => {
     await waitFor(() => expect(riskText(b).join('\n')).toContain('builder'))
     const text = riskText(b).join('\n')
     expect(text).toContain('builder')
-    expect(text).toContain('reading-address-failure')
+    expect(text).toContain(zh.blockerRuntime)
     await b.runtime.dispose()
   })
 
@@ -102,8 +103,8 @@ describe('risk row reads the address the reader stands in', () => {
     await withRoster(b, [twoAddressRow(b, 'origin-address-failure', { workspaceId: READING, started: true, availability: 'active', presence: 'error', diagnostic: { class: 'runtime', detail: 'reading-address-failure' } })])
     await waitFor(() => expect(riskText(b).join('\n')).toContain('builder'))
     const text = riskText(b).join('\n')
-    expect(text).toContain('reading-address-failure')
-    expect(text).not.toContain('origin-address-failure')
+    expect(text).toContain(zh.blockerRuntime)
+    expect(text).not.toContain(zh.blockerActivation)
     await b.runtime.dispose()
   })
 })

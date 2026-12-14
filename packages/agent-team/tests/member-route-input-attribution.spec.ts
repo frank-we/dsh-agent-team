@@ -175,7 +175,7 @@ const makePark = (): Park => {
         ? { known: true, contextWindow: 320_000 }
         : { known: false, contextWindow: undefined }
     },
-    onPause: detail => { paused.push(detail) },
+    onPause: ({ code, detail }) => { paused.push(`${code} ${detail}`) },
     onResume: () => {},
     retired: () => false,
     memberId,

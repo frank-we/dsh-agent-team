@@ -193,6 +193,8 @@ export interface AgentTeamAgentMemberStatus {
   readonly availability: 'active' | 'suspended' | 'inactive' | 'archived' | 'unavailable'
   readonly presence: 'available' | 'working' | 'error' | 'unavailable'
   readonly diagnostic?: AgentTeamMemberDiagnostic
+  /** Every blocking reason this Member holds, in the order `diagnostic` names the first of them. */
+  readonly diagnostics?: readonly AgentTeamMemberBlocker[]
   /** Activation-scoped capability warnings; empty while capabilities resolve cleanly. */
   readonly capabilityWarnings?: readonly AgentTeamCapabilityWarning[] | undefined
   /** Whether the live runtime reflects the stored configuration: 'applied' after a successful apply, 'pending' while there is no proof (no live handle, deferred edit, failed apply, or no applied record for the address being read). Always present so absence is never mistaken for applied. */
@@ -216,6 +218,8 @@ export type AgentTeamMemberDiagnosticClass =
 export interface AgentTeamMemberDiagnostic {
   readonly class: AgentTeamMemberDiagnosticClass
   readonly detail: string
+  /** The stable token this failure reports, when its class has one: the Client maps it to a sentence, never to a phrase. */
+  readonly code?: string
   /** The refused artifact's location, when a format refusal reported one. */
   readonly location?: { readonly kind: string; readonly path: string }
   /** The Session the failure is about, when it is about one. */
@@ -225,6 +229,28 @@ export interface AgentTeamMemberDiagnostic {
   /** When the Host observed the failure, as an ISO timestamp. */
   readonly occurredAt?: string
 }
+
+/** One blocking reason on a Member's row; `slot` is the join key the projection and the Client share. */
+export interface AgentTeamMemberBlocker extends AgentTeamMemberDiagnostic {
+  readonly memberId: AgentTeamMemberId
+  readonly workspaceId: WorkspaceId
+  /** The join key the projection and the Client share: two blockers of one Member never merge into one row. */
+  readonly slot: AgentTeamMemberDiagnosticSlot
+  /** Whether this reason is a stored diagnostic slot or a fact the projection derived from live state. */
+  readonly origin: 'slot' | 'projection'
+}
+
+
+export type AgentTeamMemberDiagnosticSlot =
+  | 'activation'
+  | 'runtime'
+  | 'preTurnCancellation'
+  | 'capabilityApply'
+  | 'routePause'
+  | 'compactionBudget'
+  | 'orphaned-preset'
+  | 'optional-tools-apply'
+  | 'notification-stopped'
 
 /** Browser-safe Member identity with Host-only paths removed. */
 export type AgentTeamClientMember = Omit<AgentTeamAgentMember, 'privateMemoryPath'>

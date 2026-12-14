@@ -103,7 +103,11 @@ async function beat(w: World, text: string): Promise<{ readonly requests: number
   await w.agent.whenIdle()
   off()
   await (w.team as unknown as { drainRouteWriters(): Promise<void> }).drainRouteWriters()
-  const stop = errors.find(entry => entry.message.includes('route admission stopped'))
+  // The stop reports one stable token, never the mechanism sentence it used to spell:
+  // every stop of this gate answers a token from this closed set.
+  const stopTokens = new Set(['CAPACITY_UNKNOWN', 'NORMAL_CAPACITY', 'SUMMARY_FAILED', 'COMMIT_UNKNOWN', 'TARGET_CHANGED',
+    'MEMBER_RETIRED', 'MIGRATION_UNSAFE', 'ROUTE_DIVERGED', 'ROUTE_ADMISSION_PAUSED'])
+  const stop = errors.find(entry => stopTokens.has(entry.message))
   return {
     requests: w.adapter.requests.length - before,
     stop: stop === undefined ? undefined : stop.message,

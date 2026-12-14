@@ -1,19 +1,8 @@
 /**
- * M04 model target state expression: the one place that turns a Host projection
- * state into the production copy key the Client renders.
- *
- * Two rules this module exists to keep:
- *
- * - It selects **keys**, never copy. The sentences live in `locales.ts`, so a
- *   state and its wording cannot drift into two authorities, and a test asserting
- *   the selection is not asserting a string it wrote itself.
- * - It reads the frozen Remote declaration; it declares no shape of its own. The
- *   closure enums (`echo.failed.code`, `application.paused.code`, the submit
- *   rejection vocabulary) are consumed as the Host defines them, so a widened
- *   vocabulary fails the build here instead of silently rendering a fallback.
- *
- * `detail` is diagnostics only. It is never the display source: every closed
- * code has its own key, and an unknown code lands on that family's generic key.
+ * M04 model target state expression: the one place that turns a Host projection state into the copy key the
+ * Client renders. It selects **keys**, never copy (the sentences live in `locales.ts`), and it consumes the
+ * frozen Remote closure enums so a widened vocabulary fails the build instead of rendering a fallback. `detail`
+ * is diagnostics only: every closed code has its own key, and an unknown code lands on its family's generic key.
  */
 import type {
   AgentTeamMemberModelApplicationPause,

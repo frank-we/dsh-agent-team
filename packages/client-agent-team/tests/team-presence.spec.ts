@@ -40,13 +40,20 @@ describe('Member restart affordance', () => {
       detail: 'cannot safely transform unclassified message source',
       location: { kind: 'jsonl', path: '/tmp/sessions/x/session.v0.jsonl.zstd' },
     })
-    expect(diagnosticText(refused)).toBe('cannot safely transform unclassified message source (/tmp/sessions/x/session.v0.jsonl.zstd)')
-    expect(diagnosticText(unavailable({ class: 'runtime', detail: 'boom' }))).toBe('boom')
-    expect(diagnosticText(unavailable())).toBe('')
+    // A refused session reads its own class word plus the artifact it names — never the parser's English sentence.
+    expect(diagnosticText(refused, t)).toBe(`${t('riskClassSessionRefused')} (/tmp/sessions/x/session.v0.jsonl.zstd)`)
+    expect(diagnosticText(refused, t)).not.toContain('cannot safely transform')
+    expect(diagnosticText(unavailable({ class: 'runtime', detail: 'boom' }), t)).toBe(t('blockerRuntime'))
+    expect(diagnosticText(unavailable({ class: 'runtime', detail: 'boom' }), t)).not.toContain('boom')
+    expect(diagnosticText(unavailable(), t)).toBe('')
+    // A mapped class renders its own phrase: the Host's mechanism detail never reaches the row.
+    const paused = unavailable({ class: 'route-admission-paused', detail: 'agent-team: route admission stopped (migration-unsafe)' })
+    expect(diagnosticText(paused, t)).toBe(t('blockerPausedTitle'))
+    expect(diagnosticText(paused, t)).not.toContain('route admission stopped')
   })
 
   it('labels an unavailable Member with the reason, not a bare state', () => {
     expect(presenceLabel(unavailable(), t)).toBe('不可用')
-    expect(presenceLabel(unavailable({ class: 'session-refused', detail: 'refused' }), t)).toBe('不可用: refused')
+    expect(presenceLabel(unavailable({ class: 'session-refused', detail: 'refused' }), t)).toBe(`不可用: ${t('riskClassSessionRefused')}`)
   })
 })

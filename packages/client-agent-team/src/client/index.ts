@@ -90,7 +90,7 @@ import { en, zh, type TeamKey } from './locales.ts'
 import { installSettingsNavIcon } from './settings-nav-icon.ts'
 import { mintRequestId } from './requests.ts'
 import { ProfileAuthoringService } from './profile/profile-authoring-service.ts'
-import { registerFailedMemberInput } from './failed-input.tsx'
+import { registerFailedMemberInput, registerRouteStopNode } from './failed-input.tsx'
 
 export type { TeamMode, TeamNavigationActions, TeamNavigationSnapshot } from './navigation.ts'
 export type { TeamKey } from './locales.ts'
@@ -435,6 +435,7 @@ function profileAuthoringService(ctx: ClientContext): ProfileAuthoringService {
 function applyUi(ctx: ClientContext): void {
   ctx.inject(['uiConversation'], (conversationCtx: ClientContext) => {
     registerFailedMemberInput(conversationCtx, navigation)
+    registerRouteStopNode(conversationCtx, navigation, NS)
   })
   ctx.effect(() => ctx.locale.register(NS, { zh, en }), 'agent-team: dictionaries')
   if (typeof document !== 'undefined') {
