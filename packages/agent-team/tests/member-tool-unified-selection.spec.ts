@@ -90,6 +90,35 @@ const resolved = (grants: readonly AgentTeamUnifiedToolGrant[], legacyGrants: re
 
 afterEach(async () => { for (const cleanup of cleanups.splice(0)) await cleanup() })
 
+describe('a re-granted tool ref never lands twice', () => {
+  it('refuses a grant whose ref an earlier operation already persisted, and appends nothing', async () => {
+    const { ledger, member } = await boot()
+    const first = await ledger.replaceUnifiedToolSelection({
+      requestId: requestId('regrant-keep'), memberId: member.memberId, actor: human,
+      expectedSelectionVersion: version(1), intent: replaceIntent(),
+      resolve: () => resolved([baselineGrant, poolGrant], []),
+    })
+    if (first.value.kind !== 'accepted') throw new Error('fixture failed to write the first selection')
+    // The user removes the tool: the next version keeps only the baseline.
+    const removed = await ledger.replaceUnifiedToolSelection({
+      requestId: requestId('regrant-drop'), memberId: member.memberId, actor: human,
+      expectedSelectionVersion: version(2), intent: replaceIntent([{ kind: 'retain', grantRef: baselineGrant.grantRef }]),
+      resolve: () => resolved([baselineGrant], []),
+    })
+    if (removed.value.kind !== 'accepted') throw new Error('fixture failed to drop the tool')
+    const sequence = ledger.status().sequence
+    // Adding it back hands the ledger the ref the earlier version already burned: refuse, do not append.
+    const again = await ledger.replaceUnifiedToolSelection({
+      requestId: requestId('regrant-again'), memberId: member.memberId, actor: human,
+      expectedSelectionVersion: version(3), intent: replaceIntent([{ kind: 'retain', grantRef: baselineGrant.grantRef }]),
+      resolve: () => resolved([baselineGrant, poolGrant], []),
+    })
+    expect(again.value).toEqual({ kind: 'rejected', reason: 'invalid-request' })
+    expect(ledger.status().sequence).toBe(sequence)
+    expect(() => ledger.validate()).not.toThrow()
+  })
+})
+
 describe('unified tool selection replacement', () => {
   it('mints a new grant and keeps the adopted legacy intent in one version', async () => {
     const { ledger, member } = await boot()

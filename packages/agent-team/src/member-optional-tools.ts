@@ -570,9 +570,10 @@ export class MemberOptionalTools {
           && prior.toolSelection.legacyGrants.some(value => value.grantRef === choice.grantRef)) continue
         return rejection('invalid-request')
       }
-      const grant = snapshot.tokens.get(choice.token)
+      const offered = snapshot.tokens.get(choice.token)
       const proof = [...this.selections.get(prior.memberId)?.values() ?? []].find(value => value.token === choice.token)
-      if (grant === undefined || proof === undefined || !this.sourceCurrent(proof)) return rejection('selection-expired')
+      if (offered === undefined || proof === undefined || !this.sourceCurrent(proof)) return rejection('selection-expired')
+      const grant: AgentTeamUnifiedToolGrant = { ...offered, grantRef: `tool-grant:${randomUUID()}` as AgentTeamToolGrantRef }
       if (this.deps.forbidden(prior.memberId).has(grant.name)) return rejection('tool-conflict')
       // The minted grant and its exact proof travel together: `settleAcceptance`
       // publishes the proof under the durable grantRef only after the ledger

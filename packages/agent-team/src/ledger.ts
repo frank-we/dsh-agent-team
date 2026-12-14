@@ -2205,6 +2205,13 @@ export class AgentTeamLedger {
         ...(grant.sourceEvidence === undefined ? {} : { sourceEvidence: Object.freeze({ ...grant.sourceEvidence }) }),
       })))
       if (!this.assertUnifiedSelection(grants, legacyGrants, current)) return this.resolved({ kind: 'rejected', reason: 'invalid-request' })
+      if (request.intent.kind === 'replace') {
+        const persistedGrantRefs = this.persistedGrantRefs()
+        const heldGrantRefs = new Set(current.grants.map(grant => grant.grantRef))
+        if (grants.some(grant => !heldGrantRefs.has(grant.grantRef) && persistedGrantRefs.has(grant.grantRef))) {
+          return this.resolved({ kind: 'rejected', reason: 'invalid-request' })
+        }
+      }
       if (isDeepStrictEqual(current.grants, grants) && isDeepStrictEqual(current.legacyGrants, legacyGrants)) {
         return this.resolved({ kind: 'unchanged', saved: current })
       }
@@ -2228,6 +2235,16 @@ export class AgentTeamLedger {
    * grant byte-identical to the entry it keeps. Refusals here are payload
    * defects, never durable states.
    */
+  private persistedGrantRefs(): Set<AgentTeamToolGrantRef> {
+    const refs = new Set<AgentTeamToolGrantRef>()
+    for (const operation of this.state.ordered) {
+      const selection = (operation.data as { readonly member?: { readonly toolSelection?: { readonly grants?: readonly AgentTeamToolGrant[]; readonly legacyGrants?: readonly AgentTeamLegacyToolGrant[] } } }).member?.toolSelection
+      for (const grant of selection?.grants ?? []) refs.add(grant.grantRef)
+      for (const grant of selection?.legacyGrants ?? []) refs.add(grant.grantRef)
+    }
+    return refs
+  }
+
   private assertUnifiedSelection(
     grants: readonly AgentTeamUnifiedToolGrant[],
     legacyGrants: readonly AgentTeamLegacyToolGrant[],
