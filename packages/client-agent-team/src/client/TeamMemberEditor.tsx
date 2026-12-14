@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useId, useRef, useState } from 'react'
 import type {
   AgentTeamClientMemberStatus,
+  AgentTeamMemberAdoptedPersonaResult,
   AgentTeamMemberModelApplicationState,
   AgentTeamMemberModelTargetResult,
   AgentTeamModelSelection,
@@ -14,8 +15,6 @@ import { Button, Input, Modal } from '@deepseek-ai/dsh-client-ui-primitives'
 import type { MenuEntry } from '@deepseek-ai/dsh-client-ui-primitives'
 import { applicationLocaleKey, echoLocaleKey, pausedRouteKey, submitFeedback, type SubmitFeedback } from './member-model-target-state.ts'
 import { ToolSelectionField, useMemberToolSelection } from './TeamMemberToolSelection.tsx'
-import { ManagementField, useMemberManagement } from './TeamMemberManagement.tsx'
-import { MemberMemoryTree } from './MemberMemoryTree.tsx'
 import { MemberProfileSection } from './profile/MemberProfileSection.tsx'
 import { ProfileFieldHelp } from './profile/ProfileModelFields.tsx'
 import { SingleMenuField } from './single-menu-field.tsx'
@@ -213,7 +212,7 @@ type TargetProjection =
   | { readonly kind: 'ready'; readonly value: AgentTeamMemberModelTargetResult }
   | { readonly kind: 'failed'; readonly message: string }
 
-export function AgentEditorDialog({ status, workspaceId, workspaceNameOf, updateMember, memberModelTarget, submitMemberModelTarget, memberProfiles, memberToolOptions, memberMemory, submitMemberToolSelection, managementGrants, grantMemberManagement, revokeMemberManagement, memberStatuses, subscribeChanges, loadModels, onCommitted, onClose, t }: {
+export function AgentEditorDialog({ status, workspaceId, workspaceNameOf, updateMember, memberModelTarget, submitMemberModelTarget, memberProfiles, memberToolOptions, submitMemberToolSelection, memberAdoptedPersona, subscribeChanges, loadModels, onCommitted, onClose, t }: {
   readonly status: AgentTeamClientMemberStatus
   readonly workspaceId: WorkspaceId
   readonly updateMember: TeamSidebarProps['updateMember']
@@ -222,12 +221,8 @@ export function AgentEditorDialog({ status, workspaceId, workspaceNameOf, update
   readonly memberProfiles: TeamSidebarProps['memberProfiles']
   readonly workspaceNameOf?: (workspaceId: string) => string | undefined
   readonly memberToolOptions: TeamSidebarProps['memberToolOptions']
-  readonly memberMemory: TeamSidebarProps['memberMemory']
   readonly submitMemberToolSelection: TeamSidebarProps['submitMemberToolSelection']
-  readonly managementGrants: TeamSidebarProps['managementGrants']
-  readonly grantMemberManagement: TeamSidebarProps['grantMemberManagement']
-  readonly revokeMemberManagement: TeamSidebarProps['revokeMemberManagement']
-  readonly memberStatuses: readonly AgentTeamClientMemberStatus[]
+  readonly memberAdoptedPersona: TeamSidebarProps['memberAdoptedPersona']
   readonly subscribeChanges: TeamSidebarProps['subscribeChanges']
   readonly loadModels: TeamSidebarProps['loadModels']
   readonly onCommitted: () => Promise<void> | void
@@ -259,6 +254,23 @@ export function AgentEditorDialog({ status, workspaceId, workspaceNameOf, update
     }
   }, [memberModelTarget, memberId, workspaceId])
   useEffect(() => { void readTarget() }, [readTarget])
+  // The caption compares the paragraph in this box with the persona the adopted Profile records; a missing or failed
+  // answer renders nothing rather than guessing where the text came from.
+  const [adoptedPersona, setAdoptedPersona] = useState<AgentTeamMemberAdoptedPersonaResult>()
+  useEffect(() => {
+    let live = true
+    void memberAdoptedPersona({ workspaceId, memberId }).then(result => {
+      if (live && result.ok) setAdoptedPersona(result.value)
+    }, () => { /* A failed read leaves the caption absent; the box still shows the effective description. */ })
+    return () => { live = false }
+  }, [memberAdoptedPersona, memberId, workspaceId])
+  const personaSource = adoptedPersona === undefined || adoptedPersona.kind !== 'found'
+    ? undefined
+    : description.trim() !== adoptedPersona.persona.trim()
+      ? t('memberPersonaSourceEdited')
+      : adoptedPersona.version === undefined
+        ? t('memberPersonaSourceProfileNoVersion', { name: adoptedPersona.profileName })
+        : t('memberPersonaSourceProfile', { name: adoptedPersona.profileName, version: String(adoptedPersona.version) })
   // The echo and the application state move with the Workspace-scope invalidation stream and carry no payload, so a
   // wake means re-read: no other channel can turn a pending echo into a confirmed one.
   useEffect(() => subscribeChanges({ kind: 'workspace', workspaceId }, update => {
@@ -301,15 +313,6 @@ export function AgentEditorDialog({ status, workspaceId, workspaceNameOf, update
   const baselineModel = projection.kind === 'ready' ? projection.value.target ?? undefined : status.member.model
   const fieldsDirty = handle.trim() !== status.member.handle || description.trim() !== status.member.description
   const modelDirty = !sameModel(model, baselineModel)
-  const management = useMemberManagement({
-    memberId,
-    workspaceId,
-    managementGrants,
-    grantMemberManagement,
-    revokeMemberManagement,
-    subscribeChanges,
-    onCommitted,
-  })
   const tools = useMemberToolSelection({
     memberId,
     workspaceId,
@@ -405,14 +408,12 @@ export function AgentEditorDialog({ status, workspaceId, workspaceNameOf, update
             <textarea className={createCss.personaField} value={description} placeholder={t('agentDescriptionPlaceholder')} onChange={event => { setDescription(event.target.value); fieldSave.invalidate(); targetSave.invalidate() }} disabled={saving} />
           </label>
           <p className={css.editHint}>{t('agentPersonaHint')}<ProfileFieldHelp help={t('agentPersonaHelp')} id={`${helpId}-persona-help`} /></p>
+          {personaSource !== undefined && <small className={css.editHint} data-persona-source="">{personaSource}</small>}
           <ModelPickerField model={model} onModelChange={choice => { fieldSave.invalidate(); targetSave.invalidate(); setModelTouched(true); setModel(choice) }} loadModels={loadModels} disabled={saving} t={t} />
           {fieldSave.error !== undefined && <p className={createCss.error} role="alert">{fieldSave.error}</p>}
           {targetSave.error !== undefined && <p className={createCss.error} role="alert">{targetSave.error}</p>}
           <ToolSelectionField projection={tools.projection} draft={tools.draft} heldRefs={tools.heldRefs} grantsByCandidate={tools.grantsByCandidate} toggleSelectable={tools.toggleSelectable} toggleRetainRow={tools.toggleRetainRow} toggleCorruptRemoval={tools.toggleCorruptRemoval} dropDraftGrant={tools.dropDraftGrant} blockedCandidates={tools.blockedCandidates} disabled={saving} feedback={tools.feedback} retry={tools.retry} restoreAvailable={tools.restoreAvailable} onRestoreDefaults={tools.restoreDefaults} vanishedGrants={tools.vanishedGrants} t={t} />
           {tools.toolSave.error !== undefined && <p className={createCss.error} role="alert">{tools.toolSave.error}</p>}
-          <ManagementField status={status} members={memberStatuses} projection={management.projection}
-            feedback={management.feedback} busy={management.busy} grant={management.grant} revoke={management.revoke}
-            retry={management.retry} t={t} />
         </div>
         <div className={createCss.editorPane} data-editor-pane="right">
           <div className={createCss.field} data-team-model-target>
@@ -442,7 +443,6 @@ export function AgentEditorDialog({ status, workspaceId, workspaceNameOf, update
             {notice !== undefined && <p role="alert" className={createCss.error}>{notice}</p>}
           </div>
           <MemberProfileSection service={memberProfiles} memberId={memberId} workspaceId={workspaceId} loadModels={loadModels} {...(workspaceNameOf === undefined ? {} : { workspaceNameOf })} t={t} />
-          <MemberMemoryTree workspaceId={workspaceId} memberId={memberId} memberMemory={memberMemory} t={t} />
         </div>
       </form>
     </Modal>
