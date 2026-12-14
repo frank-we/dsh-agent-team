@@ -1160,15 +1160,16 @@ function accountableTarget(host: AgentTeam, raw: string): AgentTeamMemberId {
 
 const teamTask = defineTool({
   name: 'team_task',
-  description: 'Work with Tasks. board lists the Task board of the Projects you can see — every open Task with its status, who is accountable for it, and the Members on it, plus each Project\'s newest finished Tasks — filtered by projectRef or to your own responsibility with mine; it is current state, not unread, so check it before you claim or when a Workspace change surprises you. promote turns a discussion Thread into a Task (Project owners only) and takes accountable to name the owner responsible for it; a Task started with team_message start takes the same field. list, claim, done and release manage your Direction Claims. Every Task has one accountable owner: the Human, or an Agent Project owner. accept finishes a Task as verified work; close ends it without acceptance; reopen returns it to open work; transfer hands accountability to another Project owner or back to the Human. Who may do which is the Host\'s call, not yours to reason around: accept belongs to the Human or to a Project owner who never held a Claim on this Task (an Agent may accept only an in_review Task), while close, reopen and transfer belong to the Human or the current accountable. Finishing your own Claim is not acceptance, and an Agent that executed a Task cannot verify it. transfer moves responsibility only — Claims and their owners stay where they are. Mutations need a current token from a drained read, your own commit, or a complete rejection that provides one. Reconsider the facts first; each attempt rechecks them and Task permissions. list only refreshes active Claims.',
+  description: 'Work with Tasks. board lists the Task board of the Projects you can see — every open Task with its status, who is accountable for it, and the Members on it, plus each Project\'s newest finished Tasks — filtered by projectRef or to your own responsibility with mine; it is current state, not unread, so check it before you claim or when a Workspace change surprises you. promote turns a discussion Thread into a Task (Project owners only) and takes accountable to name the owner responsible for it; a Task started with team_message start takes the same field. list, claim, done and release manage your Direction Claims. Every Task has one accountable owner: the Human, or an Agent Project owner. accept finishes a Task as verified work; close ends it without acceptance; reopen returns it to open work; transfer hands accountability to another Project owner or back to the Human. Who may do which is the Host\'s call, not yours to reason around: accept belongs to the Human or to a Project owner who never held a Claim on this Task (an Agent may accept only an in_review Task), while close, reopen and transfer belong to the Human or the current accountable. attempt appends one executor-attempt line to the Task whiteboard: only the current handler (an active Claim at submit time) may write it, it can never be edited or deleted, and a correction is another line starting with "Correction: ". Finishing your own Claim is not acceptance, and an Agent that executed a Task cannot verify it. transfer moves responsibility only — Claims and their owners stay where they are. Mutations need a current token from a drained read, your own commit, or a complete rejection that provides one. Reconsider the facts first; each attempt rechecks them and Task permissions. list only refreshes active Claims.',
   parameters: {
-    action: { type: 'string', required: true, enum: ['board', 'list', 'claim', 'done', 'release', 'promote', 'accept', 'close', 'reopen', 'transfer'] },
+    action: { type: 'string', required: true, enum: ['board', 'list', 'claim', 'done', 'release', 'promote', 'accept', 'close', 'reopen', 'transfer', 'attempt'] },
     projectRef: { type: 'string', description: 'board only: limit the board to one Project.' },
     mine: { type: 'boolean', description: 'board only: only Tasks you are accountable for or hold a live Claim on.' },
     threadRef: { type: 'string', description: 'promote only: the discussion Thread to turn into a Task.' },
     taskRef: { type: 'string', description: "Full branded Task ref exactly as returned by Team tools, including the 'task:' prefix. An unambiguous abbreviation of the first 6+ UUID hex characters also resolves." },
     baseRevision: { type: 'number', description: "The next-write token from a fully drained team_thread read, your own last committed mutation, or a complete rejection that explicitly provides one on this Task's Thread. Copy the explicitly rendered value verbatim; never increment, derive, compare, or cite it — it is an opaque concurrency token, not a fact about the Task." },
     direction: { type: 'string', description: 'claim only: your one-sentence direction statement on the Task — the angle you are taking, so others can spot collisions and track progress. Put multi-paragraph plans, step order, file lists, and acceptance criteria in Thread messages, not the Claim.' },
+    text: { type: 'string', description: 'attempt only: one line about what this turn did and handed over (write failures too). Only the current handler — an active Claim at submit time — may add it; once written it cannot change, so to correct one add another line starting with "Correction: ".' },
     claimRef: { type: 'string', description: "Full branded Claim ref exactly as returned by team_task, including the 'claim:' prefix. An unambiguous abbreviation of the first 6+ UUID hex characters also resolves." },
     accountable: { type: 'string', description: "promote only: the Member who becomes accountable for the new Task — a current Project owner's memberRef or @Handle, or 'human'. Omit it and the promoting owner is accountable, or the Human when the Human promotes." },
     target: { type: 'string', description: "transfer only: the Member who becomes accountable — a current Project owner of this Task's Project, as a memberRef, @Handle, or a unique 6+ hex prefix, or 'human' to return responsibility to the Human." },
@@ -1190,6 +1191,7 @@ const teamTask = defineTool({
       // Present when the action started the caller's own Attention, which is the
       // one cause a result can state without asking the projection again.
       source: { type: 'string' },
+      text: { type: 'string' }, author: { type: 'string' }, attemptCount: { type: 'number' }, reason: { type: 'string' },
     } },
         // A committed mutation renders the authoritative affected Claim first; the full archive is never appended. list renders the collision surface and no write token (a current Thread read remains the mutation basis). Rejections share the outcome-first recovery form and carry the gating facts plus the current revision as the next write token.
     render: (_args, value) => {
@@ -1242,6 +1244,20 @@ const teamTask = defineTool({
           nextWriteLine(value.revision!),
         ].join('\n') }]
       }
+      if (value.kind === 'committed' && value.action === 'attempt') {
+        // The appended line is its own receipt: no 「saved」 headline, just the data the writer can quote.
+        return [{ type: 'text', text: [
+          `${value.threadRef} · ${value.taskRef}`,
+          value.text ?? '',
+          `${value.author ?? ''} · ${formatTeamTimestamp(value.occurredAt ?? '')} · ${value.attemptCount ?? 0} line(s) on this cell`,
+          nextWriteLine(value.revision!),
+        ].join('\n') }]
+      }
+      if (value.kind === 'rejected' && value.action === 'attempt') {
+        return [{ type: 'text', text: value.reason === 'whiteboard-writer' ? 'Not saved: only the current handler may add to this cell.'
+          : value.reason === 'whiteboard-timing' ? 'Not saved: this Task is resolved, so no new attempt line can be added.'
+            : 'Not saved: an attempt line must be one non-empty line.' }]
+      }
       return [{ type: 'text', text: renderRejection(value).text }]
     },
     // A Claim or Task rejection can carry the same complete Thread facts; binding them lets a reconsidered write pass without a second read. Non-rejection results carry only the outcome kind.
@@ -1257,7 +1273,7 @@ const teamTask = defineTool({
     // sends `direction: ""` on board/list/resolution actions too. Treat that empty
     // slot as absent here, while the claim guard still refuses a genuinely missing
     // direction with its own route.
-    const args = blankToAbsent(rawArgs, [...OPTIONAL_ADDRESS_KEYS, 'direction'])
+    const args = blankToAbsent(rawArgs, [...OPTIONAL_ADDRESS_KEYS, 'direction', 'text'])
     const agent = exec.agent
     if (agent === undefined) throw new Error('team_task requires an Agent session')
     const host = service(agent)
@@ -1322,6 +1338,22 @@ const teamTask = defineTool({
         ...(transferred.activity.from === undefined ? {} : { from: transferred.activity.from }),
         ...(transferred.activity.to === undefined ? {} : { to: transferred.activity.to }), occurredAt: transferred.receipt.occurredAt }
       return taskRejection(transferred, listed)
+    }
+    if (args.text !== undefined && args.action !== 'attempt') throw new Error(recoveryFor('action_only_arguments').sentence({ action: args.action, parameter: 'text', owner: 'attempt' }))
+    if (args.action === 'attempt') {
+      if (args.direction !== undefined || args.claimRef !== undefined) throw new Error(recoveryFor('action_only_arguments').sentence({ action: 'attempt', parameter: args.direction === undefined ? 'claimRef' : 'direction', owner: args.direction === undefined ? 'done' : 'claim' }))
+      if (args.text === undefined || args.text.trim() === '') throw new Error('attempt needs text — one line about what this turn did and handed over.')
+      const written = await host.appendTaskAttemptForAgent(agent, { requestId: requestId(agent.id, exec.callId), ...base, baseRevision, text: args.text })
+      if (written.kind === 'committed') {
+        const line = written.whiteboard.attempts?.at(-1)
+        return { kind: written.kind, action: 'attempt', taskRef: base.taskRef, threadRef: written.thread.threadRef,
+          revision: written.thread.revision, text: line?.text ?? args.text.trim(),
+          ...(line?.author === undefined ? {} : { author: line.author }),
+          ...(line?.at === undefined ? {} : { occurredAt: line.at }),
+          attemptCount: written.whiteboard.attempts?.length ?? 0 }
+      }
+      if (written.kind === 'rejected') return { kind: 'rejected', action: 'attempt', taskRef: base.taskRef, reason: written.reason }
+      return taskRejection(written, host.listClaimsForAgent(agent, base))
     }
     if (args.action === 'accept' || args.action === 'close' || args.action === 'reopen') {
       if (args.direction !== undefined || args.claimRef !== undefined) throw new Error(recoveryFor('action_only_arguments').sentence({ action: args.action, parameter: args.direction === undefined ? 'claimRef' : 'direction', owner: args.direction === undefined ? 'done' : 'claim' }))

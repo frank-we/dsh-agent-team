@@ -151,7 +151,7 @@ interface SeededMessage {
   readonly attachments?: readonly string[]
 }
 
-export async function runtimeWithTeam(options?: { mode?: 'team'; mainPanelId?: string; workspaceId?: string; initialProjects?: boolean; remainingUnreadCounts?: readonly number[]; seededMessages?: readonly SeededMessage[]; seedTaskRef?: string; seedThreadRef?: string; seedTaskless?: boolean; seedsAsMainMessages?: boolean; seedTaskStatus?: AgentTeamTask['status']; seedWhiteboard?: { readonly goal?: string; readonly gates?: readonly string[]; readonly signed?: readonly number[] }; seedFollowers?: readonly string[]; taskArtifacts?: readonly { readonly artifactId: string; readonly attemptId: string; readonly candidateRevision: number; readonly kind: 'code' | 'report' | 'data' | 'diff'; readonly ref: string }[]; taskCheckpoints?: readonly AgentTeamResearchCheckpoint[]; humanProfile?: HumanProfileSeed; humanProfileFailure?: string; mainStreamEntries?: readonly MainStreamSeedEntry[]; mainStreamUnread?: number; environment?: EnvironmentSeed; environmentFailure?: string }) {
+export async function runtimeWithTeam(options?: { mode?: 'team'; mainPanelId?: string; workspaceId?: string; initialProjects?: boolean; remainingUnreadCounts?: readonly number[]; seededMessages?: readonly SeededMessage[]; seedTaskRef?: string; seedThreadRef?: string; seedTaskless?: boolean; seedsAsMainMessages?: boolean; seedTaskStatus?: AgentTeamTask['status']; seedWhiteboard?: { readonly goal?: string; readonly gates?: readonly string[]; readonly signed?: readonly number[]; readonly attempts?: readonly { readonly text: string; readonly author?: string; readonly at?: string }[] }; seedFollowers?: readonly string[]; taskArtifacts?: readonly { readonly artifactId: string; readonly attemptId: string; readonly candidateRevision: number; readonly kind: 'code' | 'report' | 'data' | 'diff'; readonly ref: string }[]; taskCheckpoints?: readonly AgentTeamResearchCheckpoint[]; humanProfile?: HumanProfileSeed; humanProfileFailure?: string; mainStreamEntries?: readonly MainStreamSeedEntry[]; mainStreamUnread?: number; environment?: EnvironmentSeed; environmentFailure?: string }) {
   if (options?.mode !== undefined) {
     localStorage.setItem('dsh.agent-team.navigation', JSON.stringify({ mode: options.mode, ...(options.workspaceId === undefined ? {} : { workspaceId: options.workspaceId }) }))
   }
@@ -370,12 +370,14 @@ export async function runtimeWithTeam(options?: { mode?: 'team'; mainPanelId?: s
     lastActivityAt: seed.occurredAt,
   }))
   /** The whiteboard the fake Host projects: absent until the dispatcher writes it, like the real seam. */
-  let whiteboard: { goal?: { text: string; author: string; at: string }; gates: Array<{ gateId: string; label: string; signedBy?: string; signedAt?: string }> } | undefined = undefined
-  const seedWhiteboard = (seed: { readonly goal?: string; readonly gates?: readonly string[]; readonly signed?: readonly number[] } | undefined): void => {
+  let whiteboard: { goal?: { text: string; author: string; at: string }; gates: Array<{ gateId: string; label: string; signedBy?: string; signedAt?: string }>; attempts?: Array<{ text: string; author: string; at: string }> } | undefined = undefined
+  const seedWhiteboard = (seed: { readonly goal?: string; readonly gates?: readonly string[]; readonly signed?: readonly number[]; readonly attempts?: readonly { readonly text: string; readonly author?: string; readonly at?: string }[] } | undefined): void => {
     whiteboard = seed === undefined ? undefined : {
       ...(seed.goal === undefined ? {} : { goal: { text: seed.goal, author: 'member:human', at: '2026-10-14T08:00:00.000Z' } }),
       gates: (seed.gates ?? []).map((label, index) => ({ gateId: `gate-${index + 1}`, label,
         ...((seed.signed ?? []).includes(index + 1) ? { signedBy: 'member:human', signedAt: '2026-10-14T08:05:00.000Z' } : {}) })),
+      ...(seed.attempts === undefined ? {} : { attempts: seed.attempts.map(attempt => ({ text: attempt.text,
+        author: attempt.author ?? 'member:builder', at: attempt.at ?? '2026-10-14T08:10:00.000Z' })) }),
     }
   }
   seedWhiteboard(options?.seedWhiteboard)

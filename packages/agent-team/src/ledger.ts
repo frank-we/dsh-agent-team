@@ -807,8 +807,10 @@ function assertUnhandledKind(operation: never): never {
 const WHITEBOARD_GOAL_MAX_CHARS = 600
 const WHITEBOARD_GATE_MAX_ROWS = 20
 const WHITEBOARD_GATE_MAX_CHARS = 200
+const WHITEBOARD_ATTEMPT_MAX_CHARS = 600
 
 function freezeWhiteboardWrite(write: AgentTeamWhiteboardWrite): AgentTeamWhiteboardWrite {
+  if (write.kind === 'appendAttempt') return Object.freeze({ kind: 'appendAttempt' as const, text: write.text.trim() })
   return write.kind === 'define'
     ? Object.freeze({ kind: 'define' as const, goal: write.goal.trim(), gates: Object.freeze(write.gates.map(label => label.trim())) })
     : Object.freeze({ kind: 'tick' as const, gateId: write.gateId, checked: write.checked })
@@ -9983,6 +9985,17 @@ export class AgentTeamLedger {
       }) }
     }
     const isHuman = actor === AGENT_TEAM_HUMAN_MEMBER_ID
+    if (write.kind === 'appendAttempt') {
+      const holds = (projection.claimsByTask.get(task.taskRef) ?? []).some(claim => claim.state === 'active' && claim.owner === actor)
+      if (!holds) return { kind: 'rejected', reason: 'whiteboard-writer' }
+      const text = write.text.trim()
+      if (text === '' || text.length > WHITEBOARD_ATTEMPT_MAX_CHARS) return { kind: 'rejected', reason: 'whiteboard-shape' }
+      return { kind: 'accepted', whiteboard: Object.freeze({
+        ...(prior?.goal === undefined ? {} : { goal: prior.goal }),
+        gates: prior?.gates ?? Object.freeze([]),
+        attempts: Object.freeze([...(prior?.attempts ?? []), Object.freeze({ text, author: actor, at: occurredAt })]),
+      }) }
+    }
     if (!isHuman && (!this.isProjectOwnerFrom(projection, task.projectRef, actor) || this.heldTaskClaimFrom(projection, task.taskRef, actor))) {
       return { kind: 'rejected', reason: 'whiteboard-writer' }
     }
@@ -9995,6 +10008,7 @@ export class AgentTeamLedger {
     return { kind: 'accepted', whiteboard: Object.freeze({
       ...(prior?.goal === undefined ? {} : { goal: prior.goal }),
       gates: Object.freeze((prior?.gates ?? []).map(candidate => candidate.gateId === gate.gateId ? signed : candidate)),
+      ...(prior?.attempts === undefined ? {} : { attempts: prior.attempts }),
     }) }
   }
 

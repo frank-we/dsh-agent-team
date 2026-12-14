@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from 'vitest'
 import type { ToolDefinition } from '@deepseek-ai/dsh-tools'
-import { teamTools } from './render-text.ts'
+import { renderText, teamTools } from './render-text.ts'
 
 /**
  * Execution-level tests for the Task accountability surface: the parameters a
@@ -58,6 +58,12 @@ function fakeHost(overrides: Record<string, unknown> = {}) {
       activity: { activityRef: 'activity:transfer', kind: 'transfer', taskRef: TASK, threadRef: THREAD, actor: OWNER,
         from: OWNER, to: request.target, sequence: 9101 },
       task: task({ accountable: request.target as string }),
+      thread: { threadRef: THREAD, taskRef: TASK, revision: 9101 },
+    })),
+    appendTaskAttemptForAgent: vi.fn(async (_agent: unknown, request: Record<string, unknown>) => ({
+      kind: 'committed',
+      receipt: { occurredAt: '2026-10-25T03:00:00.000Z' },
+      whiteboard: { gates: [], attempts: [{ text: String(request.text).trim(), author: OWNER, at: '2026-10-25T03:00:00.000Z' }] },
       thread: { threadRef: THREAD, taskRef: TASK, revision: 9101 },
     })),
     changeTaskForAgent: vi.fn(async (_agent: unknown, request: Record<string, unknown>) => ({
@@ -228,5 +234,49 @@ describe('team_task resolution actions', () => {
       changeTaskForAgent: vi.fn(async () => { throw new Error('Task is already closed') }),
     })
     await expect(call(teamTools().get('team_task')!, { action: 'close', taskRef: TASK, baseRevision: 9100 }, host)).rejects.toThrow(/^Task is already closed$/)
+  })
+})
+
+
+describe('team_task attempt', () => {
+  it('sends one trimmed line to the Host and returns the appended data without a saved headline', async () => {
+    const host = fakeHost()
+    const result = await call(teamTools().get('team_task')!, { action: 'attempt', taskRef: TASK, baseRevision: 9100, text: '  rail shipped, 390 still open  ' }, host)
+    expect(host.appendTaskAttemptForAgent.mock.calls[0]![1]).toMatchObject({ taskRef: TASK, baseRevision: 9100, text: '  rail shipped, 390 still open  ' })
+    expect(result).toMatchObject({ kind: 'committed', action: 'attempt', text: 'rail shipped, 390 still open', author: OWNER, attemptCount: 1, revision: 9101 })
+    const text = renderText(teamTools().get('team_task')!, {}, result)
+    // The line itself is the receipt: no 「saved」 claim to contradict the page.
+    expect(text).not.toMatch(/saved/i)
+    expect(text).toContain('rail shipped, 390 still open')
+    expect(text).toContain(OWNER)
+    expect(text).toContain('- 1 line(s) on this cell'.slice(2))
+    expect(text).toContain('9101')
+  })
+
+  it('refuses an empty line before reaching the Host, and refuses text on any other action', async () => {
+    const host = fakeHost()
+    await expect(call(teamTools().get('team_task')!, { action: 'attempt', taskRef: TASK, baseRevision: 9100, text: '   ' }, host))
+      .rejects.toThrow(/attempt needs text/)
+    await expect(call(teamTools().get('team_task')!, { action: 'accept', taskRef: TASK, baseRevision: 9100, text: 'x' }, host))
+      .rejects.toThrow(/accept does not accept text/)
+    expect(host.appendTaskAttemptForAgent).not.toHaveBeenCalled()
+    expect(host.changeTaskForAgent).not.toHaveBeenCalled()
+  })
+
+  it('renders the writer refusal as one plain sentence, and keeps the Host rejection out of the ledger', async () => {
+    const host = fakeHost({ appendTaskAttemptForAgent: vi.fn(async () => ({ kind: 'rejected', reason: 'whiteboard-writer' })) })
+    const result = await call(teamTools().get('team_task')!, { action: 'attempt', taskRef: TASK, baseRevision: 9100, text: 'x' }, host)
+    const text = renderText(teamTools().get('team_task')!, {}, result)
+    expect(result).toMatchObject({ kind: 'rejected', action: 'attempt', reason: 'whiteboard-writer' })
+    expect(text).toBe('Not saved: only the current handler may add to this cell.')
+  })
+
+  it('carries the pending facts and the current revision when the write token is stale', async () => {
+    const host = fakeHost({ appendTaskAttemptForAgent: vi.fn(async () => ({ kind: 'stale_revision', threadRef: THREAD, expectedRevision: 9100, revision: 9102 })) })
+    const result = await call(teamTools().get('team_task')!, { action: 'attempt', taskRef: TASK, baseRevision: 9100, text: 'x' }, host)
+    expect(result).toMatchObject({ kind: 'stale_revision', revision: 9102, expectedRevision: 9100 })
+    const text = renderText(teamTools().get('team_task')!, {}, result)
+    expect(text).toContain('stale_revision')
+    expect(text).toContain('9102')
   })
 })

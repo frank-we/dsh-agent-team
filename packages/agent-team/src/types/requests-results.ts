@@ -1030,6 +1030,14 @@ export interface AgentTeamWriteTaskWhiteboardRequest {
   readonly write: AgentTeamWhiteboardWrite
 }
 
+export interface AgentTeamAppendTaskAttemptRequest {
+  readonly requestId: AgentTeamRequestId
+  readonly workspaceId: WorkspaceId
+  readonly taskRef: AgentTeamTaskRef
+  readonly baseRevision: number
+  readonly text: string
+}
+
 export type AgentTeamWhiteboardRejection = 'whiteboard-writer' | 'whiteboard-timing' | 'whiteboard-shape'
 
 export type AgentTeamWriteTaskWhiteboardResult =

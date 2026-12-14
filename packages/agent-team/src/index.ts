@@ -256,6 +256,7 @@ import type {
   AgentTeamTaskBoardRequest,
   AgentTeamTaskRequest,
   AgentTeamTaskResult,
+  AgentTeamAppendTaskAttemptRequest,
   AgentTeamWriteTaskWhiteboardRequest,
   AgentTeamWriteTaskWhiteboardResult,
   AgentTeamTransferTaskRequest,
@@ -3465,6 +3466,13 @@ export default class AgentTeam extends TypertRemoteService {
     this.requireAccepting()
     this.requireWorkspace(request.workspaceId)
     const result = await this.requireLedger().writeTaskWhiteboard({ ...request, actor: agentTeamHumanActor() })
+    this.emitCommittedOutcome(result)
+    return result.value
+  }
+
+  async appendTaskAttemptForAgent(agent: Agent, request: AgentTeamAppendTaskAttemptRequest): Promise<AgentTeamWriteTaskWhiteboardResult> {
+    const { actor, call } = this.memberCallWith(agent, request.workspaceId)
+    const result = await this.requireLedger().writeTaskWhiteboard({ ...request, write: { kind: 'appendAttempt', text: request.text }, actor, call })
     this.emitCommittedOutcome(result)
     return result.value
   }

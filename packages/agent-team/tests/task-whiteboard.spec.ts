@@ -187,3 +187,105 @@ describe('Task whiteboard writes', () => {
     expect(await read(seed)).toBeUndefined()
   })
 })
+
+describe('Task attempt lines', () => {
+  /** One Member holding the Task, plus the ledger that refuses everyone else. */
+  async function held(seed: Awaited<ReturnType<typeof seedTask>>, baseRevision = seed.revision, direction = 'write the rail') {
+    const ledger = serviceLedger(seed.test)
+    const member = await addLedgerMember(ledger, seed.project.project.projectRef)
+    const claim = committed((await ledger.changeClaim({ requestId: requestId(`attempt-claim-${crypto.randomUUID()}`), workspaceId: alpha,
+      taskRef: seed.taskRef, action: 'claim', direction, baseRevision, actor: member.actor })).value)
+    return { ledger, member, claim }
+  }
+
+  it('appends one line for the Member holding an active Claim and keeps every earlier line intact', async () => {
+    const seed = await seedTask()
+    const { ledger, member, claim } = await held(seed)
+    const first = committed((await ledger.writeTaskWhiteboard({ requestId: requestId('attempt-1'), workspaceId: alpha,
+      taskRef: seed.taskRef, baseRevision: claim.thread.revision, write: { kind: 'appendAttempt', text: '  shipped the rail  ' }, actor: member.actor })).value)
+    // The line is filed under the actor the Host proved, trimmed, with its own instant.
+    expect(first.whiteboard.attempts).toHaveLength(1)
+    expect(first.whiteboard.attempts?.[0]).toMatchObject({ text: 'shipped the rail', author: member.actor.memberId })
+    expect(first.whiteboard.attempts?.[0]?.at.length).toBeGreaterThan(0)
+
+    const second = committed((await ledger.writeTaskWhiteboard({ requestId: requestId('attempt-2'), workspaceId: alpha,
+      taskRef: seed.taskRef, baseRevision: first.thread.revision, write: { kind: 'appendAttempt', text: '更正：第一行少了 390 那一屏' }, actor: member.actor })).value)
+    expect(second.whiteboard.attempts?.map(attempt => attempt.text)).toEqual(['shipped the rail', '更正：第一行少了 390 那一屏'])
+    expect(await read(seed)).toEqual(second.whiteboard)
+    expect(() => ledgerAtBoot(seed.test).validate()).not.toThrow()
+  })
+
+  it('refuses a finished Claim, a Member with no Claim, and a line that is not a line', async () => {
+    const seed = await seedTask()
+    const { ledger, member, claim } = await held(seed)
+    const appended = committed((await ledger.writeTaskWhiteboard({ requestId: requestId('attempt-keep'), workspaceId: alpha,
+      taskRef: seed.taskRef, baseRevision: claim.thread.revision, write: { kind: 'appendAttempt', text: 'one line' }, actor: member.actor })).value)
+    const done = committed((await ledger.changeClaim({ requestId: requestId('attempt-done'), workspaceId: alpha,
+      taskRef: seed.taskRef, action: 'done', baseRevision: appended.thread.revision, actor: member.actor, claimRef: claim.claim.claimRef })).value)
+
+    // 「接手」 is authorization here, not history: a done Claim no longer holds the write.
+    const afterDone = await ledger.writeTaskWhiteboard({ requestId: requestId('attempt-after-done'), workspaceId: alpha,
+      taskRef: seed.taskRef, baseRevision: done.thread.revision, write: { kind: 'appendAttempt', text: 'late line' }, actor: member.actor })
+    expect(afterDone.value).toEqual({ kind: 'rejected', reason: 'whiteboard-writer' })
+
+    const outsider = await addLedgerMember(ledger, seed.project.project.projectRef)
+    const foreign = await ledger.writeTaskWhiteboard({ requestId: requestId('attempt-foreign'), workspaceId: alpha,
+      taskRef: seed.taskRef, baseRevision: done.thread.revision, write: { kind: 'appendAttempt', text: 'not mine' }, actor: outsider.actor })
+    expect(foreign.value).toEqual({ kind: 'rejected', reason: 'whiteboard-writer' })
+
+    // A blank line is refused for shape once the same Member takes the Task again.
+    const again = committed((await ledger.changeClaim({ requestId: requestId('attempt-reclaim'), workspaceId: alpha,
+      taskRef: seed.taskRef, action: 'claim', direction: 'second pass', baseRevision: done.thread.revision, actor: member.actor })).value)
+    const bare = await ledger.writeTaskWhiteboard({ requestId: requestId('attempt-blank'), workspaceId: alpha,
+      taskRef: seed.taskRef, baseRevision: again.thread.revision, write: { kind: 'appendAttempt', text: '   ' }, actor: member.actor })
+    expect(bare.value).toEqual({ kind: 'rejected', reason: 'whiteboard-shape' })
+    expect(await read(seed)).toEqual(appended.whiteboard)
+    expect(ledgerAtBoot(seed.test).operationCommittedBy(requestId('attempt-after-done'))).toBeUndefined()
+    expect(() => ledgerAtBoot(seed.test).validate()).not.toThrow()
+  })
+
+  it('keeps earlier lines when another owner signs a gate, and stops once the Task resolves', async () => {
+    const seed = await seedTask()
+    const written = await defined(seed)
+    const { ledger, member, claim } = await held(seed, written.thread.revision)
+    const appended = committed((await ledger.writeTaskWhiteboard({ requestId: requestId('attempt-before-tick'), workspaceId: alpha,
+      taskRef: seed.taskRef, baseRevision: claim.thread.revision, write: { kind: 'appendAttempt', text: 'one line' }, actor: member.actor })).value)
+    const owner = await addLedgerMember(ledger, seed.project.project.projectRef)
+    await makeOwner(ledger, seed.project.project.projectRef, owner.actor.memberId)
+    const ticked = committed((await ledger.writeTaskWhiteboard({ requestId: requestId('attempt-tick'), workspaceId: alpha,
+      taskRef: seed.taskRef, baseRevision: appended.thread.revision, write: { kind: 'tick', gateId: 'gate-1', checked: true }, actor: owner.actor })).value)
+    // A signature redraws the gate list, never the attempt lines below it.
+    expect(ticked.whiteboard.gates[0]?.signedBy).toBe(owner.actor.memberId)
+    expect(ticked.whiteboard.attempts).toEqual(appended.whiteboard.attempts)
+
+    await read(seed)
+    const accepted = committed(await seed.test.ctx.agentTeam.changeTask({ requestId: requestId('attempt-accept'), workspaceId: alpha,
+      taskRef: seed.taskRef, action: 'accept', baseRevision: ticked.thread.revision }))
+    // The acceptance names the holder, so the holder's own unread is drained before the fence is read.
+    await ledger.readThread({ requestId: requestId('attempt-member-read'), workspaceId: alpha, taskRef: seed.taskRef, actor: member.actor })
+    const late = await ledger.writeTaskWhiteboard({ requestId: requestId('attempt-after-accept'), workspaceId: alpha,
+      taskRef: seed.taskRef, baseRevision: accepted.thread.revision, write: { kind: 'appendAttempt', text: 'too late' }, actor: member.actor })
+    expect(late.value).toEqual({ kind: 'rejected', reason: 'whiteboard-timing' })
+    expect((await read(seed))?.attempts).toEqual(appended.whiteboard.attempts)
+    expect(written.whiteboard.goal?.text).toBe(DEFINE.goal)
+    expect(() => ledgerAtBoot(seed.test).validate()).not.toThrow()
+  })
+
+  it('answers a stale revision with the current one and a repeated request with the kept receipt', async () => {
+    const seed = await seedTask()
+    const { ledger, member, claim } = await held(seed)
+    const stale = await ledger.writeTaskWhiteboard({ requestId: requestId('attempt-stale'), workspaceId: alpha,
+      taskRef: seed.taskRef, baseRevision: seed.revision, write: { kind: 'appendAttempt', text: 'a line' }, actor: member.actor })
+    expect(stale.value.kind).toBe('stale_revision')
+    expect(stale.value.kind === 'stale_revision' && stale.value.revision).toBe(claim.thread.revision)
+
+    const first = committed((await ledger.writeTaskWhiteboard({ requestId: requestId('attempt-replay'), workspaceId: alpha,
+      taskRef: seed.taskRef, baseRevision: claim.thread.revision, write: { kind: 'appendAttempt', text: 'a line' }, actor: member.actor })).value)
+    const replay = await ledger.writeTaskWhiteboard({ requestId: requestId('attempt-replay'), workspaceId: alpha,
+      taskRef: seed.taskRef, baseRevision: claim.thread.revision, write: { kind: 'appendAttempt', text: 'a line' }, actor: member.actor })
+    // A retry after a lost answer returns the stored receipt instead of appending twice.
+    expect(replay.value.kind === 'committed' && replay.value.receipt).toEqual(first.receipt)
+    expect((await read(seed))?.attempts).toHaveLength(1)
+    expect(() => ledgerAtBoot(seed.test).validate()).not.toThrow()
+  })
+})

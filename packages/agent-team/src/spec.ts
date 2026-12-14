@@ -298,14 +298,22 @@ const taskGateSchema = z.object({
   signedAt: z.string().optional(),
 }).strict().transform(omitUndefined)
 
+const whiteboardAttemptSchema = z.object({
+  text: z.string().min(1),
+  author: memberIdSchema,
+  at: z.string(),
+}).strict()
+
 const taskWhiteboardSchema = z.object({
   goal: z.object({ text: z.string().min(1), author: memberIdSchema, at: z.string() }).strict().optional(),
   gates: z.array(taskGateSchema),
+  attempts: z.array(whiteboardAttemptSchema).optional(),
 }).strict().transform(omitUndefined)
 
 const whiteboardWriteSchema = z.union([
   z.object({ kind: z.literal('define'), goal: z.string().min(1), gates: z.array(z.string().min(1)) }).strict(),
   z.object({ kind: z.literal('tick'), gateId: z.string().min(1), checked: z.boolean() }).strict(),
+  z.object({ kind: z.literal('appendAttempt'), text: z.string().min(1) }).strict(),
 ])
 
 const attentionSourceSchema = z.enum(['thread-author', 'claim', 'accountable', 'project-owner', 'mention', 'self'])
