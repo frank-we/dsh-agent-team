@@ -849,15 +849,18 @@ export function agentTaskWhiteboard(goal: string | undefined, gates: readonly st
   return shape
 }
 
-/** The whiteboard a carried definition creates when its Task is born. */
+/** The board a carried definition creates when its Task is born. */
 export function createdWhiteboard(actor: AgentTeamMemberId, define: { readonly goal: string; readonly gates: readonly string[] },
   occurredAt: string): AgentTeamTaskWhiteboard {
-  return Object.freeze({
-    goal: Object.freeze({ text: define.goal, author: actor, at: occurredAt }),
-    gates: Object.freeze(define.gates.map((label, index) => Object.freeze({ gateId: `gate-${index + 1}`, label }))),
-    version: 1,
-  })
+  return Object.freeze({ ...unversionedWhiteboard(actor, define, occurredAt), version: 1 })
 }
+
+/** The same board as a writer that predates versions recorded it: rebuilt whole, no version, no re-check stamp. */
+const unversionedWhiteboard = (actor: AgentTeamMemberId, define: { readonly goal: string; readonly gates: readonly string[] },
+  occurredAt: string): AgentTeamTaskWhiteboard => Object.freeze({
+  goal: Object.freeze({ text: define.goal, author: actor, at: occurredAt }),
+  gates: Object.freeze(define.gates.map((label, index) => Object.freeze({ gateId: `gate-${index + 1}`, label }))),
+})
 
 const whiteboardAsRead = (board: AgentTeamTaskWhiteboard): AgentTeamTaskWhiteboard =>
   board.version === undefined ? Object.freeze({ ...board, version: 1 }) : board
@@ -1454,11 +1457,9 @@ export class AgentTeamLedger {
         && this.mainAttentionForFrom(this.state, request.memberId, request.projectRef) === undefined
         ? [this.startMainAttention(request.memberId, request.projectRef, sequence, 'project-owner')] : []
       const inbox = this.inboxDelta([], [], [], [], returned.markers, [], ownerInbox.mainMarkers?.added ?? [], [], [], [], grantedMainAttention)
-      // The receipt derivation reads only this operation's own committed bytes —
-      // the Activity, the handovers it wrote against the pre-operation projection
-      // and the Workspace — so deriving it from that projection of the data and
-      // storing the data gives a replay identical sources, and the receipts ride
-      // inside the same operation.
+      // The receipt derivation reads only this operation's own committed bytes — the Activity, the handovers it wrote
+      // against the pre-operation projection, and the Workspace — so a replay derives identical sources from the
+      // stored data, and the receipts ride inside the same operation.
       const controlFacts = this.controlReceiptsForWrite(this.state, kind,
         { ...base, activity, ...(kind === 'team/project-owner-removed' ? { transfers: returned.transfers } : {}) }, envelope)
       const data = Object.freeze({ ...base, activity, inbox: this.mergeControlFacts(inbox, controlFacts),
@@ -6524,12 +6525,19 @@ export class AgentTeamLedger {
       // The judgement is re-run against the projection as it stood before this record.
       const transition = this.whiteboardTransitionFrom(projection, actorMemberId(), priorTask,
         projection.taskWhiteboards.get(taskRef), operation.data.command, operation.occurredAt)
-      if (transition.kind === 'rejected' || !isDeepStrictEqual(transition.whiteboard, operation.data.whiteboard)) {
+      // A version-less board has two possible writers — the era before versions, which rebuilt the whole board from this record's command, and today's, which hands an unchanged definition back as it stands — so the accepted value is that set, each member byte-strict and computable from the record itself.
+      const unversioned = operation.data.whiteboard.version === undefined
+      const eraDefine = transition.kind !== 'rejected' && unversioned && operation.data.command.kind === 'define'
+        ? whiteboardDefineShape(operation.data.command.goal, operation.data.command.gates) : undefined
+      const accepted = transition.kind === 'rejected' ? []
+        : [transition.whiteboard, ...(eraDefine === undefined || 'fault' in eraDefine
+          ? [] : [unversionedWhiteboard(actorMemberId(), eraDefine, operation.occurredAt)])]
+      if (!accepted.some(candidate => isDeepStrictEqual(candidate, operation.data.whiteboard))) {
         throw new Error('invalid Task whiteboard projection')
       }
       const defines = operation.data.command.kind === 'define'
       const changed = !isDeepStrictEqual(operation.data.whiteboard, projection.taskWhiteboards.get(taskRef))
-      if (changed && defines && operation.data.activity === undefined) throw new Error('invalid Task whiteboard activity')
+      if (changed && defines && operation.data.activity === undefined && !unversioned) throw new Error('invalid Task whiteboard activity')
       if (operation.data.activity !== undefined) {
         if (!changed || !defines) throw new Error('invalid Task whiteboard activity')
         const expected = whiteboardActivityFrom(operation.data.activity.activityRef, actorMemberId(), priorTask,
