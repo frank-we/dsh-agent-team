@@ -91,7 +91,9 @@ Team 是每个 DSH home 内唯一的协作域。append-only operation ledger 是
 
 带活动 handle 的 error 态 Member 落在最后一行：`recoverMember` 会 steer 它，而如果原因仍在，下一轮会再失败一次。选之前先分清两件事：模型路由坏了或网关拒收，要改的是路由而不是恢复 Member，在路由通之前 steer 什么也救不回来。恢复从不会重置上下文世代：绑定已经迁移的滞留 Member 由这条路径补完那条已记录的 transition，而 Remote 面上没有任何东西会 renew 或 rollover 一个 Session。
 
-Member 当前的失败原因以 `diagnostic` 挂在 status 上并由 Client 渲染。它由活动 surface 派生、不落盘。Host 重启后只有在有东西唤醒该 Member 时才会重新派生，所以一个没有被唤醒的 Member 在下次被操作触及前不显示原因。
+Member 当前的失败原因以一张有序清单挂在 status 上——第一条是 `diagnostic`，其余在 `diagnostics` 里——由 Client 渲染。这些原因由活动 surface 派生、不落盘。Host 重启后只有在有东西唤醒该 Member 时才会重新派生，所以一个没有被唤醒的 Member 在下次被操作触及前不显示原因。
+
+站着的 notification stop 与「某一次尝试自己引出的失败」并列上报，而不是取代它：那一行两条都在，所以既不会用「这一次点击为什么没成」顶掉「这个 Member 现在为什么干不了活」，也不会反过来被它盖住。
 
 有一个类别来自 route 准入而不是活动 surface：`route-admission-paused` 表示一次准入的结果无法证明——普通请求最终失败、流被弃、持久写入被拒，或旧进程死在 Session 事件与 ledger 记录之间——输入照旧保留。
 
