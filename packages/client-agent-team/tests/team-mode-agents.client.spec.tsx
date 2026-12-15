@@ -704,6 +704,7 @@ describe('Team agent surfaces', () => {
     fireEvent.click(b.view.getByRole('button', { name: 'builder 的操作' }))
     fireEvent.click(await b.view.findByRole('menuitem', { name: '编辑 Agent' }))
     const editor = b.view.getByRole('dialog', { name: /成员详情/ })
+    expect(editor.getAttribute('aria-label')).toMatch(/ · @[^ ]+$/)
     // The Host catalog arrives session-independently; the picker rides the
     // shared Menu primitive with the default entry leading each open.
     const modelTrigger = await within(editor).findByRole('button', { name: '模型' })
@@ -738,6 +739,7 @@ describe('Team agent surfaces', () => {
       fireEvent.click(menuButton)
       fireEvent.click(await within(document.body).findByRole('menuitem', { name: '编辑 Agent' }))
       const editor = await b.view.findByRole('dialog', { name: /成员详情/ })
+      expect(editor.getAttribute('aria-label')).toMatch(/ · @[^ ]+$/)
       await waitFor(() => { expect(document.activeElement).toBe(within(editor).getByLabelText('名称')) })
       return editor
     }
@@ -877,6 +879,7 @@ describe('Team agent surfaces', () => {
     fireEvent.click(b.view.getByRole('button', { name: 'builder 的操作' }))
     fireEvent.click(await b.view.findByRole('menuitem', { name: '编辑 Agent' }))
     const editor = b.view.getByRole('dialog', { name: /成员详情/ })
+    expect(editor.getAttribute('aria-label')).toMatch(/ · @[^ ]+$/)
     // Project membership is managed from the Project side: the editor carries
     // only handle, description, and model.
     expect(within(editor).queryByRole('button', { name: '添加' })).toBeNull()
@@ -987,6 +990,7 @@ describe('Team member editor partial update payload', () => {
     fireEvent.click(b.view.getByRole('button', { name: 'builder 的操作' }))
     fireEvent.click(await b.view.findByRole('menuitem', { name: '编辑 Agent' }))
     const editor = b.view.getByRole('dialog', { name: /成员详情/ })
+    expect(editor.getAttribute('aria-label')).toMatch(/ · @[^ ]+$/)
     fireEvent.change(within(editor).getByLabelText('名称'), { target: { value: 'architect' } })
     fireEvent.click(within(editor).getByRole('button', { name: '保存' }))
     await waitFor(() => { expect(b.updateMember).toHaveBeenCalled() })
@@ -1206,6 +1210,7 @@ describe('196 the persona cell and the creation notice', () => {
     fireEvent.click(b.view.getByRole('button', { name: 'builder 的操作' }))
     fireEvent.click(await within(document.body).findByRole('menuitem', { name: '编辑 Agent' }))
     const editor = await b.view.findByRole('dialog', { name: /成员详情/ }) as HTMLElement
+    expect(editor.getAttribute('aria-label')).toMatch(/ · @[^ ]+$/)
     expect(within(editor).getByLabelText(/人设（可选）/)).toBeTruthy()
     expect(within(editor).queryByLabelText(/说明/)).toBeNull()
     await b.runtime.dispose()
