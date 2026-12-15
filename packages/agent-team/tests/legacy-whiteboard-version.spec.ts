@@ -66,7 +66,7 @@ async function seed() {
     threadRef: thread.threadRef, baseRevision: thread.revision,
     goal: 'the decision is recorded', gates: ['the Thread names the decision'] })
   const startedValue = started.value as unknown as { task: { taskRef: never }; thread: { revision: number } }
-  return { table, ledger, actor, taskRef: startedValue.task.taskRef, revision: startedValue.thread.revision }
+  return { table, ledger, actor, projectRef, taskRef: startedValue.task.taskRef, revision: startedValue.thread.revision }
 }
 
 const whiteboardKinds = new Set(['team/thread-started', 'team/thread-promoted'])
@@ -208,6 +208,62 @@ describe('a whiteboard recorded before versions existed', () => {
     // The next start must read what today's writer just wrote: a missing version is not proof of the old writer.
     const cold = await boot(team.table)
     expect(() => cold.validate()).not.toThrow()
+  })
+
+  it('names the version a version-less board reads as, instead of the version it does not carry', async () => {
+    const team = await seed()
+    // A signed gate is what a re-check stamp can name a previous version for.
+    const signed = (await team.ledger.writeTaskWhiteboard({ requestId: requestId('sign'), actor: team.actor as never,
+      workspaceId: alpha, taskRef: team.taskRef, baseRevision: team.revision,
+      write: { kind: 'tick', gateId: 'gate-1', checked: true, version: 1 } })).value
+    if (signed.kind !== 'committed') throw new Error(`the sign did not commit: ${signed.kind}`)
+    // The era's bytes for the tick too: that writer rebuilt the whole board from the prior one, which had no version.
+    const tick = defineOps(team.table)
+    expect(tick.length, 'the sign must have been recorded').toBe(1)
+    for (const operation of tick) {
+      await team.table.delete(operation.operationId)
+      const board = (operation.data as unknown as { whiteboard: Record<string, unknown> }).whiteboard
+      await team.table.put(operation.operationId, { ...operation, data: { ...operation.data, whiteboard: stripVersion(board) } } as never)
+    }
+    await rewriteWhiteboards(team.table, stripVersion)
+    const upgraded = await boot(team.table)
+    expect(() => upgraded.validate()).not.toThrow()
+    const redefined = (await upgraded.writeTaskWhiteboard({ requestId: requestId('redefine'), actor: team.actor as never,
+      workspaceId: alpha, taskRef: team.taskRef, baseRevision: signed.thread.revision,
+      write: { kind: 'define', goal: 'Ship the importer tonight', gates: ['it imports'] } })).value
+    if (redefined.kind !== 'committed') throw new Error(`the redefinition did not commit: ${redefined.kind}`)
+    // The audit line says what the reader says: the board it replaced read as version 1, not as no board at all.
+    // The cold boot validates this record by recomputing the line, so reading it afterwards is reading what the
+    // reader itself just re-derived rather than a number this cell invented.
+    const cold = await boot(team.table)
+    expect(() => cold.validate()).not.toThrow()
+    const stored = defineOps(team.table).filter(operation =>
+      (operation.data as unknown as { command: { kind: string } }).command.kind === 'define')
+    expect(stored.length, 'the define must be recorded').toBe(1)
+    const line = (stored[0]!.data as unknown as { activity: { version: number; previousVersion: number } }).activity
+    expect(line, 'the audit line says what the reader says the previous board was').toMatchObject({ version: 2, previousVersion: 1 })
+    // The other field that names a previous version is on the gate's own re-check stamp, and it agrees.
+    const gate = (redefined.whiteboard.gates as readonly { readonly gateId: string; readonly recheckOf?: { readonly version: number } }[])[0]!
+    expect(gate.recheckOf?.version, 'the re-check stamp names the same previous version').toBe(1)
+  })
+
+  it('says previous 0 only when there was no board to replace', async () => {
+    const team = await seed()
+    // A Human Task carries no goal or gates (an Agent's must), so it opens with no board at all.
+    const bare = (await team.ledger.startThread({ requestId: requestId('bare'), actor: human,
+      workspaceId: alpha, projectRef: team.projectRef, kind: 'task', body: 'a Task nobody defined yet' })).value as unknown as
+      { readonly task: { readonly taskRef: never }; readonly thread: { readonly revision: number } }
+    const defined = (await team.ledger.writeTaskWhiteboard({ requestId: requestId('first-define'), actor: human,
+      workspaceId: alpha, taskRef: bare.task.taskRef, baseRevision: bare.thread.revision,
+      write: { kind: 'define', goal: 'the first goal', gates: ['one rail'] } })).value
+    if (defined.kind !== 'committed') throw new Error(`the first define did not commit: ${defined.kind}`)
+    const cold = await boot(team.table)
+    expect(() => cold.validate()).not.toThrow()
+    const stored = defineOps(team.table).filter(operation =>
+      (operation.data as unknown as { taskRef: string }).taskRef === bare.task.taskRef)
+    expect(stored.length, 'the first define must be recorded').toBe(1)
+    const line = (stored[0]!.data as unknown as { activity: { version: number; previousVersion: number } }).activity
+    expect([line.version, line.previousVersion], 'no board to replace reads as previous 0').toEqual([1, 0])
   })
 
   it('still refuses a legacy-looking define whose board says what the record did not', async () => {

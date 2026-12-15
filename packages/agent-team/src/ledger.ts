@@ -896,7 +896,7 @@ function whiteboardActivityFrom(activityRef: AgentTeamActivityRef, actor: AgentT
   const priorLabels = (prior?.gates ?? []).map(gate => `${gate.gateId}\u0000${gate.label.trim()}`)
   const nextLabels = next.gates.map(gate => `${gate.gateId}\u0000${gate.label.trim()}`)
   return Object.freeze({ activityRef, kind: 'whiteboard' as const, taskRef: task.taskRef, threadRef: task.threadRef,
-    actor, sequence, version: next.version ?? 1, previousVersion: prior?.version ?? 0,
+    actor, sequence, version: next.version ?? 1, previousVersion: prior === undefined ? 0 : (prior.version ?? 1),
     goalChanged: (prior?.goal?.text ?? '').trim() !== (next.goal?.text ?? '').trim(),
     gatesChanged: priorLabels.length !== nextLabels.length || priorLabels.some((label, index) => label !== nextLabels[index]) })
 }
