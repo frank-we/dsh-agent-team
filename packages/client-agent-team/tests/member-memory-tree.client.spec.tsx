@@ -62,13 +62,19 @@ function bench(remote = vi.fn(async () => ok(tree))) {
 }
 
 describe('MemberMemoryTree: two panes, folders folded until asked', () => {
-  it('reads the snapshot on mount and lays the tree beside an empty content pane', async () => {
+  it('reads the snapshot on mount and opens memory.md in the content pane, with no visible pane title', async () => {
     const { view, remote } = bench()
     await waitFor(() => { expect(view.container.querySelector('[data-member-memory-kind="file"]')).not.toBeNull() })
     expect(remote).toHaveBeenCalledTimes(1)
-    expect(view.container.querySelector('[data-memory-tree-pane]')).not.toBeNull()
+    const treePane = view.container.querySelector('[data-memory-tree-pane]') as HTMLElement
+    expect(treePane).not.toBeNull()
     expect(view.container.querySelector('[data-memory-content-pane]')).not.toBeNull()
-    expect(view.container.textContent).toContain('在左边点一个文件，这里显示它的内容。')
+    await waitFor(() => { expect(view.container.querySelector('[data-member-memory-body]')).not.toBeNull() })
+    expect(view.container.querySelector('[data-memory-content-pane] [data-member-memory-path]')?.textContent).toBe('memory.md')
+    expect(view.container.textContent).not.toContain('在左边点一个文件，这里显示它的内容。')
+    // The pane keeps its accessible name and spends no visible line on it.
+    expect(treePane.getAttribute('aria-label')).toBe(zh.memberMemoryTreeLabel)
+    expect(treePane.textContent).not.toContain(zh.memberMemoryTreeLabel)
     const topLevel = [...view.container.querySelectorAll('[data-member-memory-kind]')].map(node => node.getAttribute('data-member-memory-kind'))
     expect(topLevel).toEqual(['file', 'dir', 'dir'])
     expect(view.container.textContent).not.toContain('entry.md')
@@ -103,10 +109,20 @@ describe('MemberMemoryTree: two panes, folders folded until asked', () => {
     const { view, readFile } = bench()
     fireEvent.click(await waitFor(() => view.getByRole('button', { name: '展开 notes' })))
     fireEvent.click(view.getByRole('button', { name: /entry\.md/ }))
-    await waitFor(() => { expect(view.container.querySelector('[data-member-memory-body]')).not.toBeNull() })
-    expect(readFile).toHaveBeenCalledTimes(1)
-    expect(view.container.querySelector('[data-memory-content-pane] [data-member-memory-path]')?.textContent).toBe('notes/entry.md')
+    await waitFor(() => { expect(view.container.querySelector('[data-memory-content-pane] [data-member-memory-path]')?.textContent).toBe('notes/entry.md') })
+    expect(readFile.mock.calls.map(call => (call[0] as { path: string }).path)).toEqual(['memory.md', 'notes/entry.md'])
     expect(view.container.querySelector('[data-memory-content-pane]')?.textContent).toContain('body')
+  })
+
+  it('keeps the content pane prompt when the member never wrote memory.md', async () => {
+    const writesNothing = { ...tree, entries: tree.entries.filter(entry => entry.path !== 'memory.md') }
+    const { view, readFile } = bench(vi.fn(async () => ok(writesNothing)))
+    await waitFor(() => { expect(view.container.querySelector('[data-member-memory-kind="dir"]')).not.toBeNull() })
+    expect(view.container.textContent).toContain('在左边点一个文件，这里显示它的内容。')
+    // Positive control: nothing was opened, and the folders stay folded.
+    expect(view.container.querySelector('[data-member-memory-body]')).toBeNull()
+    expect(view.getByRole('button', { name: '展开 notes' }).getAttribute('aria-expanded')).toBe('false')
+    expect(readFile).not.toHaveBeenCalled()
   })
 
   it('keeps the file name and its two folders, and only spends an ellipsis on longer paths', () => {

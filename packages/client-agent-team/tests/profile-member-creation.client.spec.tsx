@@ -247,7 +247,7 @@ describe('creating a Member from one shared Profile revision', () => {
     fireEvent.click(b.view.getByRole('button', { name: '取消' }))
     fireEvent.click(b.view.getByRole('button', { name: 'builder 的操作' }))
     fireEvent.click(await within(document.body).findByRole('menuitem', { name: '编辑 Agent' }))
-    const editor = await b.view.findByRole('dialog', { name: '成员详情' }) as HTMLElement
+    const editor = await b.view.findByRole('dialog', { name: /成员详情/ }) as HTMLElement
     const editorModel = within(editor).getByRole('button', { name: '模型' })
     expect(editorModel.className).toBe(sourceClass)
     expect(editorModel.querySelector('[aria-hidden]')?.className).toBe(sourceChevron)

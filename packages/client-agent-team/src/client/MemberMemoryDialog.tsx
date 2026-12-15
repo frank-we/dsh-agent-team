@@ -14,7 +14,7 @@ export function MemberMemoryDialog({ workspaceId, memberId, handle, memberMemory
   readonly onClose: () => void
   readonly t: TeamSidebarProps['t']
 }) {
-  return <Modal open onClose={onClose} title={t('memberMemorySection')} description={`@${handle}`} closeLabel={t('close')} className={css.memoryDialog!}>
+  return <Modal open onClose={onClose} title={`${t('memberMemorySection')} · @${handle}`} closeLabel={t('close')} className={css.memoryDialog!}>
     <MemberMemoryTree workspaceId={workspaceId} memberId={memberId} memberMemory={memberMemory} memberMemoryFile={memberMemoryFile} t={t} />
     <p className={css.editHint}>{t('memberMemoryReadOnlyNote')}</p>
   </Modal>

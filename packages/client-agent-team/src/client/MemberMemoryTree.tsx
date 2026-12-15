@@ -43,8 +43,13 @@ export function MemberMemoryTree({ workspaceId, memberId, memberMemory, memberMe
     let live = true
     void memberMemory({ workspaceId, memberId }).then(result => {
       if (!live) return
-      if (result.ok) setTree(result.value)
-      else setFailed(true)
+      if (!result.ok) {
+        setFailed(true)
+        return
+      }
+      setTree(result.value)
+      const opening = result.value.entries.find(node => node.kind === 'file' && node.path === 'memory.md')
+      if (opening !== undefined) select(opening)
     }, () => {
       if (live) setFailed(true)
     })
@@ -97,7 +102,6 @@ export function MemberMemoryTree({ workspaceId, memberId, memberMemory, memberMe
   return (
     <div className={css.memoryPanes} data-member-memory="">
       <section className={css.memoryTreePane} aria-label={t('memberMemoryTreeLabel')} data-memory-tree-pane="">
-        <p className={css.memoryPaneLabel}>{t('memberMemoryTreeLabel')}</p>
         {failed
           ? <p className={css.memoryNote} role="status">{t('memberMemoryUnavailable')}</p>
           : tree === undefined

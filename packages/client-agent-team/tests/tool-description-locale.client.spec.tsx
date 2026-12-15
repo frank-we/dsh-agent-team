@@ -59,7 +59,7 @@ async function openEditor(b: Bench): Promise<HTMLElement> {
   await b.view.findByText('builder')
   fireEvent.click(b.view.getByRole('button', { name: 'builder 的操作' }))
   fireEvent.click(await within(document.body).findByRole('menuitem', { name: '编辑 Agent' }))
-  return await b.view.findByRole('dialog', { name: '成员详情' }) as HTMLElement
+  return await b.view.findByRole('dialog', { name: /成员详情/ }) as HTMLElement
 }
 
 const toolCheckbox = (dialog: HTMLElement, name: string): HTMLInputElement => within(dialog).getByRole('checkbox', { name }) as HTMLInputElement
