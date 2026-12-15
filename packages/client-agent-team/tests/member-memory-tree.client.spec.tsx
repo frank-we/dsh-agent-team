@@ -268,6 +268,21 @@ describe('MemberMemoryTree: two panes, folders folded until asked', () => {
     expect(document.body.textContent).toContain(zh.memoryUnreadableDirPermission)
   })
 
+  it('points a reader at the sentence itself, not only at the warning icon', async () => {
+    const broken = { ...tree, unreadable: [{ path: 'notes', kind: 'dir' as const, reason: 'permission' as const }] }
+    const { view } = bench(vi.fn(async () => ok(broken)))
+    const row = await rowOf(view, 'notes')
+    const gap = row.querySelector('[data-memory-unreadable]') as HTMLElement
+    expect(gap.getAttribute('aria-describedby'), 'nothing describes the icon before the gesture').toBeNull()
+    fireEvent.click(gap)
+    await waitFor(() => {
+      const described = gap.getAttribute('aria-describedby')
+      expect(described, 'the icon is associated with the tip it opened').toBeTruthy()
+      expect(document.getElementById(described as string)?.textContent, 'and the tip it names is the reason')
+        .toContain(zh.memoryUnreadableDirPermission)
+    })
+  })
+
   it('answers a pointer and a keyboard the same way, with the same sentence', async () => {
     const broken = { ...tree, unreadable: [{ path: 'notes', kind: 'dir' as const, reason: 'permission' as const }] }
     const hovered = bench(vi.fn(async () => ok(broken)))
