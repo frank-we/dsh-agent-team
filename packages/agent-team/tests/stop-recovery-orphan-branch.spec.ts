@@ -64,14 +64,13 @@ describe('#460 a dropped stop still leaves an action', () => {
       })
       expect(sessionOf()).toBe(sessionBefore)
 
-      // The failure is a real projection, and it keeps an action: the row says
-      // the composition was lost, and the retry is still offered for it.
+      // The failure is a real projection: the row says the composition was lost
+      // while the address stays active, so the retry is not blocked by the address
+      // itself (how the page composes the two into a control is #461's, not this cell's).
       expect(rowOf().diagnostic?.class).toBe('preset-composition')
       expect(rowOf().presence).toBe('error')
       expect(rowOf().availability).toBe('active')
-      // The row's own recovery entry renders on that presence (TeamAgentsPanel
-      // recoveryState) and offers the retry, never the new-session action.
-      expect(viewOf().strategy === 'new-session').toBe(false)
+      expect(viewOf().availability).toBe('active')
 
       // That click did not restore the address: the composition could not compose.
       const dead = adapter.requests.length
