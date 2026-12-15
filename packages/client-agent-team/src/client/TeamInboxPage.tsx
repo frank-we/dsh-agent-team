@@ -104,8 +104,7 @@ export function TeamInboxPage({ useWorkspaces, loadInbox, subscribeChanges, sele
     setRecentRows(results.flatMap(result => asThreadRows(result.recent, result.workspaceId, result.workspaceTitle))
       .sort(compareByHostInboxOrder).slice(0, RECENT_ROWS_LIMIT))
     setError(failure?.ok === false ? failure.message : undefined)
-    // Only a successful read carries a verdict: a kept slice must not clear the
-    // footnote it was rendered with.
+    // Only a successful read carries a verdict: a kept slice must not clear the footnote it was rendered with.
     if (results.some(result => result.ok)) setTruncated(results.some(result => result.ok && result.hasMore))
     loadedRef.current = true
     setLoading(false)

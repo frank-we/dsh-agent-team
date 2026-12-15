@@ -276,6 +276,8 @@ describe('the board card dispatches a Task to a Member', () => {
     expect(b.reply).not.toHaveBeenCalled()
     expect(choice.getAttribute('aria-pressed')).toBe('true')
 
+    // A real commit marks the handle the body names; the shared default carries no markers.
+    b.reply.mockImplementation((async (request: { body: string }) => ({ ok: true as const, value: { kind: 'committed', receipt: {}, message: { body: request.body }, thread: { threadRef: 'thread:1', revision: 5 }, attention: [], directMarkers: (request.body.match(/@[A-Za-z][\w-]*/g) ?? []).map((name: string) => ({ memberId: 'member:' + name.slice(1), threadRef: 'thread:1', messageRef: 'message:1' })) } })) as never)
     fireEvent.click(within(picker).getByRole('button', { name: '确认派发' }))
     await waitFor(() => { expect(b.reply).toHaveBeenCalledTimes(1) })
     const request = b.reply.mock.calls[0]![0] as { threadRef?: string; body?: string }
@@ -544,7 +546,7 @@ describe('a refused dispatch keeps the chosen Member', () => {
     expect(within(document.body).getByRole('group', { name: '派给谁' })).toBeTruthy()
     expect(within(picker).getByRole('button', { name: 'builder' }).getAttribute('aria-pressed')).toBe('true')
 
-    b.reply.mockImplementation((async (request: { body: string }) => ({ ok: true as const, value: { kind: 'committed', receipt: {}, message: { body: request.body }, thread: { threadRef: 'thread:1', revision: 5 }, attention: [], directMarkers: [] } })) as never)
+    b.reply.mockImplementation((async (request: { body: string }) => ({ ok: true as const, value: { kind: 'committed', receipt: {}, message: { body: request.body }, thread: { threadRef: 'thread:1', revision: 5 }, attention: [], directMarkers: [{ memberId: 'member:builder', threadRef: 'thread:1', messageRef: 'message:1' }] } })) as never)
     fireEvent.click(confirm)
     await waitFor(() => { expect(b.view.queryByRole('heading', { name: /Task #1/ })).toBeTruthy() })
   })
@@ -663,5 +665,57 @@ describe('the dispatch menu lists only Members a Message can still reach', () =>
     // handle. Only his presence is asserted here: the exact wording belongs to the nudge cells, so a
     // regression in the name guard cannot make this cell red for another cell's reason.
     expect((b.reply.mock.calls[0]![0] as { body?: string }).body).toContain('@worker')
+  })
+
+  it('names the Members a dispatch did not reach, and stops the reveal so the line is readable', async () => {
+    const b = await runtimeWithTeam(boardSeed)
+    const surface = await openTheBoard(b)
+    fireEvent.click(within(surface).getByRole('button', { name: '派发' }))
+    const picker = await within(document.body).findByRole('group', { name: '派给谁' })
+    fireEvent.click(within(picker).getByRole('button', { name: 'builder' }))
+    fireEvent.click(within(picker).getByRole('button', { name: 'worker' }))
+    b.reply.mockImplementation((async (request: { body: string }) => ({ ok: true as const, value: { kind: 'committed', receipt: {}, message: { body: request.body }, thread: { threadRef: 'thread:1', revision: 5 }, attention: [], directMarkers: [{ memberId: 'member:builder', threadRef: 'thread:1', messageRef: 'message:1' }] } })) as never)
+    fireEvent.click(within(picker).getByRole('button', { name: '确认派发' }))
+    await waitFor(() => { expect(within(surface).getByRole('alert')).toBeTruthy() })
+    expect(within(surface).getByRole('alert').textContent).toContain('worker')
+    expect(within(surface).getByRole('alert').textContent).not.toContain('builder')
+    expect(b.view.queryByRole('heading', { name: /Task #1/ })).toBeNull()
+    // The line is this board's own state, not a fact the Host keeps: leaving and coming back says nothing.
+    fireEvent.click(await b.view.findByRole('button', { name: '收件箱' }))
+    expect(within(await openTheBoard(b)).queryByRole('alert')).toBeNull()
+  })
+
+  it('names every Member the receipt left without a marker, not just the first', async () => {
+    const b = await runtimeWithTeam(boardSeed)
+    const surface = await openTheBoard(b)
+    fireEvent.click(within(surface).getByRole('button', { name: '派发' }))
+    const picker = await within(document.body).findByRole('group', { name: '派给谁' })
+    for (const handle of ['builder', 'worker', 'failed']) fireEvent.click(within(picker).getByRole('button', { name: handle }))
+    b.reply.mockImplementation((async (request: { body: string }) => ({ ok: true as const, value: { kind: 'committed', receipt: {}, message: { body: request.body }, thread: { threadRef: 'thread:1', revision: 5 }, attention: [], directMarkers: [{ memberId: 'member:builder', threadRef: 'thread:1', messageRef: 'message:1' }] } })) as never)
+    fireEvent.click(within(picker).getByRole('button', { name: '确认派发' }))
+    await waitFor(() => { expect(within(surface).getByRole('alert')).toBeTruthy() })
+    const line = within(surface).getByRole('alert').textContent ?? ''
+    expect(line).toContain('worker')
+    expect(line).toContain('failed')
+    expect(line).not.toContain('builder')
+  })
+
+  it('names a Member who stopped being a candidate between the roster read and the confirm', async () => {
+    const b = await runtimeWithTeam(boardSeed)
+    const surface = await openTheBoard(b)
+    fireEvent.click(within(surface).getByRole('button', { name: '派发' }))
+    const picker = await within(document.body).findByRole('group', { name: '派给谁' })
+    fireEvent.click(within(picker).getByRole('button', { name: 'builder' }))
+    fireEvent.click(within(picker).getByRole('button', { name: 'worker' }))
+    await b.archiveMember({ requestId: 'race-454', memberId: 'member:worker' })
+    // The Host publishes the change, the board re-reads the roster, and the row he was picked from
+    // is gone before the confirm. The pick is already frozen, so the result line must still name him.
+    b.publishGlobalUpdate()
+    await waitFor(() => { expect(within(picker).queryByRole('button', { name: 'worker' })).toBeNull() })
+    b.reply.mockImplementation((async (request: { body: string }) => ({ ok: true as const, value: { kind: 'committed', receipt: {}, message: { body: request.body }, thread: { threadRef: 'thread:1', revision: 5 }, attention: [], directMarkers: [{ memberId: 'member:builder', threadRef: 'thread:1', messageRef: 'message:1' }] } })) as never)
+    fireEvent.click(within(picker).getByRole('button', { name: '确认派发' }))
+    await waitFor(() => { expect(within(surface).getByRole('alert')).toBeTruthy() })
+    expect(within(surface).getByRole('alert').textContent).toContain('worker')
+    expect(within(surface).getByRole('alert').textContent).not.toContain('builder')
   })
 })

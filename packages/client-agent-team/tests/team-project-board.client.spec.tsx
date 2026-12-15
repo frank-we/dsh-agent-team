@@ -334,6 +334,8 @@ describe('the Project board wears the same Task commands as the Task board', () 
     fireEvent.click(await within(picker).findByRole('button', { name: 'builder' }))
     // Picking holds the choice; nothing goes out until the Human confirms.
     expect(b.reply).not.toHaveBeenCalled()
+    // A real commit marks the handle the body names; the shared default carries no markers.
+    b.reply.mockImplementation((async (request: { body: string }) => ({ ok: true as const, value: { kind: 'committed', receipt: {}, message: { body: request.body }, thread: { threadRef: 'thread:1', revision: 5 }, attention: [], directMarkers: [{ memberId: 'member:builder', threadRef: 'thread:1', messageRef: 'message:1' }] } })) as never)
     fireEvent.click(within(picker).getByRole('button', { name: '确认派发' }))
     await waitFor(() => { expect(b.reply).toHaveBeenCalledTimes(1) })
     const request = b.reply.mock.calls[0]![0] as { threadRef?: string; body?: string }
@@ -361,6 +363,8 @@ describe('the Project board wears the same Task commands as the Task board', () 
     fireEvent.click(within(panel).getByRole('button', { name: '派发' }))
     const picker = await within(document.body).findByRole('group', { name: '派给谁' })
     fireEvent.click(await within(picker).findByRole('button', { name: 'builder' }))
+    // A real commit marks the handle the body names; the shared default carries no markers.
+    b.reply.mockImplementation((async (request: { body: string }) => ({ ok: true as const, value: { kind: 'committed', receipt: {}, message: { body: request.body }, thread: { threadRef: 'thread:1', revision: 5 }, attention: [], directMarkers: [{ memberId: 'member:builder', threadRef: 'thread:1', messageRef: 'message:1' }] } })) as never)
     fireEvent.click(within(picker).getByRole('button', { name: '确认派发' }))
     // One committed answer closes the picker and lands the Human on the Task's Thread level.
     expect(await b.view.findByRole('heading', { name: /Task #1/ })).toBeTruthy()
