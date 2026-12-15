@@ -584,6 +584,20 @@ describe('the dispatch menu lists only Members a Message can still reach', () =>
     expect(rows).not.toContain('worker')
   })
 
+  it('leaves an inactive Member out of the menu, not only an archived one', async () => {
+    const b = await runtimeWithTeam(boardSeed)
+    const base = b.members.getMockImplementation()!
+    b.members.mockImplementation((async (request: { workspaceId?: string }) => {
+      const result = await base(request)
+      if (!result.ok) return result
+      const idle = b.status('member:idle', 'w1', 'idle', 'unavailable')
+      return { ok: true as const, value: [...result.value, { ...idle, member: { ...idle.member, state: 'inactive' as const }, availability: 'inactive' as const }] }
+    }) as never)
+    const rows = rowsOf(await openPicker(b))
+    expect(rows).toContain('builder')
+    expect(rows).not.toContain('idle')
+  })
+
   it('offers exactly the Members whose state can still take a Message', async () => {
     const b = await runtimeWithTeam(boardSeed)
     await b.archiveMember({ requestId: 'archive-451-b', memberId: 'member:worker' })
