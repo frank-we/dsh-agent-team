@@ -897,10 +897,12 @@ function AgentRow({ workspaceId, leaveWorkspace, status, current, refreshedRoste
         <p
           className={css.editHint}
           role="status"
-          data-session-reset={view.lastReset.liveBefore ? 'switched' : 'started'}
+          data-session-reset={!view.lastReset.switched ? 'refused' : view.lastReset.liveBefore ? 'switched' : 'started'}
           data-session-reset-dropped={view.lastReset.droppedInputCount}
         >
-          {t(view.lastReset.liveBefore ? 'executionResetSwitched' : 'executionResetStarted', { count: view.lastReset.droppedInputCount })}
+          {t(!view.lastReset.switched
+            ? 'executionResetRefused'
+            : view.lastReset.liveBefore ? 'executionResetSwitched' : 'executionResetStarted', { count: view.lastReset.droppedInputCount })}
         </p>
       )}
       {!archiving && rowAlert !== undefined && <div className={css.rowAlert} role="alert">{rowAlert}</div>}

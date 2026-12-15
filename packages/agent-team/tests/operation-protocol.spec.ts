@@ -307,7 +307,7 @@ const memberBindingReplaced: Op<'team/member-binding-replaced'> = {
 }
 
 const memberSessionResetIntent: Op<'team/member-session-reset-intent'> = {
-  ...opBase('operation:protocol-reset-intent', 'agent-team:session-reset-intent:request:protocol-member-session-reset-intent', 47, hostActor),
+  ...opBase('operation:protocol-reset-intent', 'agent-team:session-reset-dropped:request:protocol-member-session-reset-intent', 47, hostActor),
   previousOperationId,
   kind: 'team/member-session-reset-intent',
   data: {
@@ -317,6 +317,7 @@ const memberSessionResetIntent: Op<'team/member-session-reset-intent'> = {
     successorSessionId: 'session:protocol-binding-next' as SessionId,
     droppedInputIds: ['message:protocol-reset-input'],
     liveBefore: true,
+    dropped: true,
   },
 }
 
@@ -1965,6 +1966,7 @@ const protocol: Record<AgentTeamOperation['kind'], ProtocolRow> = {
         successorSessionId: memberSessionResetIntent.data.successorSessionId,
         droppedInputIds: memberSessionResetIntent.data.droppedInputIds,
         liveBefore: memberSessionResetIntent.data.liveBefore,
+        dropped: memberSessionResetIntent.data.dropped,
       }),
       changed: () => ledger.recordMemberSessionResetIntent({
         requestId: 'request:protocol-member-session-reset-intent' as AgentTeamRequestId, actor: hostActor,
@@ -1974,6 +1976,7 @@ const protocol: Record<AgentTeamOperation['kind'], ProtocolRow> = {
         successorSessionId: memberSessionResetIntent.data.successorSessionId,
         droppedInputIds: ['message:protocol-reset-other'],
         liveBefore: memberSessionResetIntent.data.liveBefore,
+        dropped: memberSessionResetIntent.data.dropped,
       }),
     },
     legacy: { normalize: 'none', repair: 'none' },

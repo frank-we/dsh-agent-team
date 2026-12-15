@@ -652,7 +652,15 @@ describe('fresh-session recovery over a paused address', () => {
     const written = ledger.sessionResetIntentOf(requestId2)
     expect(written, 'the reset wrote what it was about to discard before it discarded it').toBeDefined()
     expect([...(written?.droppedInputIds ?? [])].sort()).toEqual(['message:attempt-pending', typed.id].sort())
-    expect(ledger.memberSessionResetOf(memberId2, boot.workspaceId), 'a refused switch reports no reset').toBeUndefined()
+    // The clear proved the discard, so the reader is told: the number is owed even though no successor was bound.
+    expect(ledger.memberSessionResetOf(memberId2, boot.workspaceId))
+      .toMatchObject({ droppedInputCount: 2, switched: false, liveBefore: true })
+    // A second click with its own request id keeps the first attempt's count: a retry must not wash the ledger clean.
+    const retried = await boot.ctx.agentTeam.abandonMemberSession({ requestId: requestId('abandon-refused-n-retry'), memberId: memberId2, workspaceId: boot.workspaceId })
+    expect(retried.kind).toBe('restarted')
+    if (retried.kind === 'restarted') expect(retried.droppedInputCount).toBe(0)
+    expect(ledger.memberSessionResetOf(memberId2, boot.workspaceId))
+      .toMatchObject({ droppedInputCount: 2, switched: true })
   })
 
   it('takes real work on the successor after the recovery: a new turn on the new Session, none on the retired one', async () => {

@@ -139,6 +139,7 @@ export interface AgentTeamMemberSessionResetIntentOperation extends AgentTeamOpe
     readonly successorSessionId: SessionId
     readonly droppedInputIds: readonly string[]
     readonly liveBefore: boolean
+    readonly dropped: boolean
   }
 }
 
@@ -443,6 +444,7 @@ export interface AgentTeamHostMemberSessionResetIntentRequest {
   readonly successorSessionId: SessionId
   readonly droppedInputIds: readonly string[]
   readonly liveBefore: boolean
+  readonly dropped: boolean
 }
 
 /** Host-authority write of one prepared route admission attempt. Not a Remote surface: the admission gate calls the ledger directly. */

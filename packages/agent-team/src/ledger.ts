@@ -712,7 +712,7 @@ interface Projection {
    * nothing here is a second authority — the operations are the record.
    */
   readonly routeAttempts: Map<string, RouteAttemptFoldState>
-  readonly sessionResets: Map<string, MemberSessionResetFold>
+  readonly sessionResets: Map<string, readonly MemberSessionResetFold[]>
 }
 
 export interface MemberSessionResetFold {
@@ -722,6 +722,7 @@ export interface MemberSessionResetFold {
   readonly successorSessionId: SessionId
   readonly droppedInputIds: readonly string[]
   readonly liveBefore: boolean
+  readonly dropped: boolean
 }
 
 /** One route admission attempt as the fold currently derives it from the operations seen. */
@@ -2722,12 +2723,24 @@ export class AgentTeamLedger {
     return stored !== undefined && stored.kind === 'team/member-session-reset-intent' ? stored.data : undefined
   }
 
-  memberSessionResetOf(memberId: AgentTeamMemberId, workspaceId: WorkspaceId): { readonly sessionId: SessionId; readonly droppedInputCount: number; readonly liveBefore: boolean } | undefined {
+  droppedInputIdsOf(memberId: AgentTeamMemberId, workspaceId: WorkspaceId): ReadonlySet<string> {
+    const proven = this.state.sessionResets.get(bindingKey(memberId, workspaceId)) ?? []
+    return new Set(proven.filter(reset => reset.dropped).flatMap(reset => reset.droppedInputIds))
+  }
+
+  memberSessionResetOf(memberId: AgentTeamMemberId, workspaceId: WorkspaceId): { readonly sessionId: SessionId; readonly droppedInputCount: number; readonly liveBefore: boolean; readonly switched: boolean } | undefined {
     const key = bindingKey(memberId, workspaceId)
-    const reset = this.state.sessionResets.get(key)
+    const proven = (this.state.sessionResets.get(key) ?? []).filter(reset => reset.dropped)
+    const reset = proven.at(-1)
     if (reset === undefined) return undefined
-    if (this.state.executionBindings.get(key)?.currentSessionId !== reset.successorSessionId) return undefined
-    return Object.freeze({ sessionId: reset.successorSessionId, droppedInputCount: reset.droppedInputIds.length, liveBefore: reset.liveBefore })
+    const binding = this.state.executionBindings.get(key)
+    const switched = binding !== undefined && binding.state === 'active' && binding.currentSessionId === reset.successorSessionId
+    return Object.freeze({
+      sessionId: reset.successorSessionId,
+      droppedInputCount: proven.reduce((total, record) => total + record.droppedInputIds.length, 0),
+      liveBefore: reset.liveBefore,
+      switched,
+    })
   }
 
   private requireHostActor(actor: AgentTeamActor): void {
@@ -3137,7 +3150,7 @@ export class AgentTeamLedger {
 
   recordMemberSessionResetIntent(request: AgentTeamHostMemberSessionResetIntentRequest): Promise<AgentTeamLedgerResult<AgentTeamOperationReceipt>> {
     return this.enqueue(async () => {
-      const requestId = `agent-team:session-reset-intent:${String(request.requestId)}` as AgentTeamRequestId
+      const requestId = `agent-team:session-reset-${request.dropped ? 'dropped' : 'intent'}:${String(request.requestId)}` as AgentTeamRequestId
       const existing = this.state.byRequest.get(requestId)
       if (existing !== undefined) {
         if (existing.kind !== 'team/member-session-reset-intent'
@@ -3146,6 +3159,7 @@ export class AgentTeamLedger {
           || existing.data.previousGeneration !== request.expectedGeneration
           || existing.data.successorSessionId !== request.successorSessionId
           || existing.data.liveBefore !== request.liveBefore
+          || existing.data.dropped !== request.dropped
           || !isDeepStrictEqual([...existing.data.droppedInputIds], [...request.droppedInputIds])) {
           this.throwRequestCollision(requestId)
         }
@@ -3165,7 +3179,7 @@ export class AgentTeamLedger {
           memberId: member.memberId, workspaceId: request.workspaceId,
           previousSessionId: held.currentSessionId, previousGeneration: held.generation,
           successorSessionId: request.successorSessionId, droppedInputIds: Object.freeze([...request.droppedInputIds]),
-          liveBefore: request.liveBefore,
+          liveBefore: request.liveBefore, dropped: request.dropped,
         }),
       })
       await this.table.put(operation.operationId, operation)
@@ -7610,10 +7624,11 @@ export class AgentTeamLedger {
       return
     }
     if (operation.kind === 'team/member-session-reset-intent') {
-      const { memberId: resetMemberId, workspaceId: resetWorkspaceId, previousSessionId, successorSessionId, droppedInputIds, liveBefore } = operation.data
-      target.sessionResets.set(bindingKey(resetMemberId, resetWorkspaceId), {
-        memberId: resetMemberId, workspaceId: resetWorkspaceId, previousSessionId, successorSessionId, droppedInputIds, liveBefore,
-      })
+      const { memberId: resetMemberId, workspaceId: resetWorkspaceId, previousSessionId, successorSessionId, droppedInputIds, liveBefore, dropped } = operation.data
+      const resetKey = bindingKey(resetMemberId, resetWorkspaceId)
+      target.sessionResets.set(resetKey, [...(target.sessionResets.get(resetKey) ?? []), {
+        memberId: resetMemberId, workspaceId: resetWorkspaceId, previousSessionId, successorSessionId, droppedInputIds, liveBefore, dropped,
+      }])
       return
     }
     if (operation.kind === 'team/member-binding-created') {

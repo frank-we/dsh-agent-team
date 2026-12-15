@@ -663,12 +663,12 @@ describe('Team agent surfaces', () => {
 
   it('reports what a Session reset discarded from the projection, with the same number after a refresh', async () => {
     const b = await runtimeWithTeam({ mode: 'team', workspaceId: 'w1', initialProjects: true })
-    const reset = (count: number, liveBefore: boolean) => ({
+    const reset = (count: number, liveBefore: boolean, switched = true) => ({
       ...b.status('member:builder', 'w1', 'builder', 'available'),
       execution: {
         ...b.status('member:builder', 'w1', 'builder', 'available').execution,
         workspaceId: 'w1',
-        lastReset: { sessionId: 'session:builder-next', droppedInputCount: count, liveBefore },
+        lastReset: { sessionId: 'session:builder-next', droppedInputCount: count, liveBefore, switched },
       },
     })
     b.members.mockImplementation(async () => ({ ok: true, value: [reset(2, true)] }))
@@ -690,6 +690,11 @@ describe('Team agent surfaces', () => {
     b.members.mockImplementation(async () => ({ ok: true, value: [reset(1, false)] }))
     b.publishProjectUpdate()
     expect(await b.view.findByText('已拉起新会话：丢弃了 1 条没发出的输入')).toBeTruthy()
+    // A switch that refused still owes the count: the row says the switch did not happen, not that nothing was lost.
+    b.members.mockImplementation(async () => ({ ok: true, value: [reset(2, true, false)] }))
+    b.publishProjectUpdate()
+    expect(await b.view.findByText('这次没换成：已丢弃 2 条没发出的输入（记在账上，可再点一次）')).toBeTruthy()
+    expect(b.view.container.querySelector('[data-session-reset]')?.getAttribute('data-session-reset')).toBe('refused')
     await b.runtime.dispose()
   })
 

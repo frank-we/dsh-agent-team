@@ -895,6 +895,7 @@ const storedAgentTeamOperationSchema = z.discriminatedUnion('kind', [
       successorSessionId: sessionIdSchema,
       droppedInputIds: z.array(z.string().min(1)),
       liveBefore: z.boolean(),
+      dropped: z.boolean(),
     }).strict().refine(data => data.successorSessionId !== data.previousSessionId, 'a reset intent names a successor Session other than the one it replaces'),
   }).strict(),
   z.object({

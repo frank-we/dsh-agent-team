@@ -2566,16 +2566,18 @@ export default class AgentTeam extends TypertRemoteService {
           }
         }
       }
+      const alreadyDropped = this.requireLedger().droppedInputIdsOf(request.memberId, request.workspaceId)
       const frozenInputIds = storedIntent?.droppedInputIds
         ?? [...new Set([...(attempt?.pendingMessageIds ?? []), ...(handle === undefined ? [] : this.queuedInputOf(handle.agent).map(message => message.id))])]
+          .filter(id => !alreadyDropped.has(id))
       if (!transitioned) {
         const successor = storedIntent?.successorSessionId ?? this.newAddressSessionId()
-        // The record lands before the first message is discarded: a switch that fails after it still names what it lost.
         try {
           await this.requireLedger().recordMemberSessionResetIntent({
             requestId, actor: agentTeamHostActor(), memberId: request.memberId, workspaceId: request.workspaceId,
             expectedSessionId: bound.currentSessionId, expectedGeneration: bound.generation,
             successorSessionId: successor, droppedInputIds: frozenInputIds, liveBefore: storedIntent?.liveBefore ?? handle !== undefined,
+            dropped: false,
           })
         } catch {
           return rejected('restart-refused')
@@ -2594,6 +2596,17 @@ export default class AgentTeam extends TypertRemoteService {
             return rejected('pending-input-uncanceled')
           }
           if (!cleared) return rejected('pending-input-uncanceled')
+        }
+        // The discard is proven from here on: a switch that then refuses still owes the reader this number.
+        try {
+          await this.requireLedger().recordMemberSessionResetIntent({
+            requestId, actor: agentTeamHostActor(), memberId: request.memberId, workspaceId: request.workspaceId,
+            expectedSessionId: bound.currentSessionId, expectedGeneration: bound.generation,
+            successorSessionId: successor, droppedInputIds: frozenInputIds, liveBefore: storedIntent?.liveBefore ?? handle !== undefined,
+            dropped: true,
+          })
+        } catch {
+          return rejected('restart-refused')
         }
         let recycled: Awaited<ReturnType<AgentTeamLedger['replaceExecutionBinding']>>
         try {
