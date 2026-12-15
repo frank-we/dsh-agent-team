@@ -14,6 +14,7 @@ import type { WorkspaceId } from '@deepseek-ai/dsh-api-workspace-controller/clie
 import { Button, IconArchiveOutlineRegular, IconEditOutlineRegular, IconPlayOutlineRegular, IconPlusOutlineRegular, IconRefreshOutlineRegular, Input, Modal, Tooltip } from '@deepseek-ai/dsh-client-ui-primitives'
 import type { TeamSidebarProps } from './slots.ts'
 import { memberExecutionView, type MemberExecutionView } from './memberExecution.ts'
+import type { TeamKey } from './locales.ts'
 import { BlockerDetail } from './blocker-detail.tsx'
 import { TeamMemberIdentity } from './TeamMemberRow.tsx'
 import { SortableRow, useSidebarRowDrag } from './sidebar-drag.tsx'
@@ -599,6 +600,12 @@ export function TeamAgentsPanel({ workspaceId, workspaceNameOf, loadMembers, sub
   )
 }
 
+function resetSentenceOf(reset: NonNullable<ReturnType<typeof memberExecutionView>['lastReset']>): TeamKey {
+  if (!reset.switched) return reset.droppedInputCount > 0 ? 'executionResetRefused' : 'executionResetRefusedNoDrops'
+  if (reset.liveBefore) return reset.droppedInputCount > 0 ? 'executionResetSwitched' : 'executionResetSwitchedNoDrops'
+  return reset.droppedInputCount > 0 ? 'executionResetStarted' : 'executionResetStartedNoDrops'
+}
+
 function AgentRow({ workspaceId, leaveWorkspace, status, current, refreshedRoster, workspaceNameOf, updateMember, memberModelTarget, submitMemberModelTarget, memberProfiles, memberToolOptions, memberMemory, memberMemoryFile, memberAdoptedPersona, submitMemberToolSelection, managementGrants, grantMemberManagement, revokeMemberManagement, memberStatuses, subscribeChanges, recoverMember, abandonMemberSession, archiveMember, loadModels, openMemberSession, onUpdated, t }: {
   readonly workspaceId: WorkspaceId
   readonly leaveWorkspace: TeamSidebarProps['leaveWorkspace']
@@ -634,6 +641,7 @@ function AgentRow({ workspaceId, leaveWorkspace, status, current, refreshedRoste
   const [dialog, setDialog] = useState<'edit' | 'memory' | 'management'>()
   const [archiving, setArchiving] = useState(false)
   const [rowAlert, setRowAlert] = useState<string>()
+  const [sessionNotice, setSessionNotice] = useState<{ readonly text: string; readonly tip?: string }>()
   const [archivePending, setArchivePending] = useState(false)
   const [archiveStalled, setArchiveStalled] = useState(false)
   /** The request id this confirmation window owns: a retry inside the window replays it, a new window mints another. */
@@ -738,19 +746,26 @@ function AgentRow({ workspaceId, leaveWorkspace, status, current, refreshedRoste
       })
       await onUpdated()
       if (!result.ok) {
-        setRowAlert(t('startNewSessionFailed', { message: result.error.message }))
+        setSessionNotice({ text: t('executionResetRefusedNoDrops'), tip: result.error.message })
+        return
+      }
+      if (result.value.kind === 'rejected' && result.value.reason === 'no-open-attempt') {
+        setSessionNotice({ text: t('executionResetNothingToSave') })
         return
       }
       if (result.value.kind !== 'restarted') {
-        setRowAlert(t('startNewSessionFailed', { message: result.value.kind === 'rejected' ? result.value.reason : result.value.kind }))
+        setSessionNotice({
+          text: t('executionResetRefusedNoDrops'),
+          ...(result.value.kind === 'rejected' ? { tip: result.value.reason } : {}),
+        })
         return
       }
-      setRowAlert(undefined)
+      setSessionNotice(undefined)
       const after = refreshedRoster().find(entry => entry.member.memberId === status.member.memberId)
       const afterView = after === undefined ? undefined : memberExecutionView(after, workspaceId)
       if (current === true && afterView?.openable === true && afterView.sessionId !== undefined) openMemberSession(afterView.sessionId)
     } catch (cause) {
-      setRowAlert(t('startNewSessionFailed', { message: cause instanceof Error ? cause.message : String(cause) }))
+      setSessionNotice({ text: t('executionResetRefusedNoDrops'), tip: cause instanceof Error ? cause.message : String(cause) })
     }
   }
   /**
@@ -893,16 +908,19 @@ function AgentRow({ workspaceId, leaveWorkspace, status, current, refreshedRoste
             : <Button variant="outline" size="sm" onClick={() => { void recover('restart') }}>{t('executionRetry')}</Button>}
         </div>
       </div>}
-      {view.lastReset !== undefined && view.lastReset.droppedInputCount > 0 && (
+      {view.lastReset !== undefined && (
         <p
           className={css.editHint}
           role="status"
           data-session-reset={!view.lastReset.switched ? 'refused' : view.lastReset.liveBefore ? 'switched' : 'started'}
           data-session-reset-dropped={view.lastReset.droppedInputCount}
         >
-          {t(!view.lastReset.switched
-            ? 'executionResetRefused'
-            : view.lastReset.liveBefore ? 'executionResetSwitched' : 'executionResetStarted', { count: view.lastReset.droppedInputCount })}
+          {t(resetSentenceOf(view.lastReset), { count: view.lastReset.droppedInputCount })}
+        </p>
+      )}
+      {sessionNotice !== undefined && (
+        <p className={css.editHint} role="status" data-session-notice {...(sessionNotice.tip === undefined ? {} : { title: sessionNotice.tip })}>
+          {sessionNotice.text}
         </p>
       )}
       {!archiving && rowAlert !== undefined && <div className={css.rowAlert} role="alert">{rowAlert}</div>}

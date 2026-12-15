@@ -672,7 +672,7 @@ describe('Team agent surfaces', () => {
       },
     })
     b.members.mockImplementation(async () => ({ ok: true, value: [reset(2, true)] }))
-    expect(await b.view.findByText('已换到新会话：丢弃了 2 条没发出的输入')).toBeTruthy()
+    expect(await b.view.findByText('已换成新会话，丢弃 2 条没发出的输入')).toBeTruthy()
     const sentence = b.view.container.querySelector('[data-session-reset]') as HTMLElement
     expect(sentence.getAttribute('data-session-reset')).toBe('switched')
     // A refresh installs the same projection: both the sentence and its number survive it.
@@ -683,17 +683,19 @@ describe('Team agent surfaces', () => {
     b.members.mockImplementation(async () => ({ ok: true, value: [reset(3, true)] }))
     b.publishProjectUpdate()
     await waitFor(() => expect(b.view.container.querySelector('[data-session-reset-dropped]')?.getAttribute('data-session-reset-dropped')).toBe('3'))
-    // Nothing to report is not the same as reporting zero, and an address that never held a live Session has its own word.
+    // A recorded switch with nothing dropped keeps its sentence but loses the number: the user still needs to know
+    // the Session under this row is a new one, and zero is a count nobody asked for.
     b.members.mockImplementation(async () => ({ ok: true, value: [reset(0, false)] }))
     b.publishProjectUpdate()
-    await waitFor(() => expect(b.view.container.querySelector('[data-session-reset]')).toBeNull())
+    expect(await b.view.findByText('已拉起新会话')).toBeTruthy()
+    expect(b.view.container.querySelector('[data-session-reset-dropped]')?.getAttribute('data-session-reset-dropped')).toBe('0')
     b.members.mockImplementation(async () => ({ ok: true, value: [reset(1, false)] }))
     b.publishProjectUpdate()
-    expect(await b.view.findByText('已拉起新会话：丢弃了 1 条没发出的输入')).toBeTruthy()
+    expect(await b.view.findByText('已拉起新会话（丢弃 1 条没发出的输入）')).toBeTruthy()
     // A switch that refused still owes the count: the row says the switch did not happen, not that nothing was lost.
     b.members.mockImplementation(async () => ({ ok: true, value: [reset(2, true, false)] }))
     b.publishProjectUpdate()
-    expect(await b.view.findByText('这次没换成：已丢弃 2 条没发出的输入（记在账上，可再点一次）')).toBeTruthy()
+    expect(await b.view.findByText('这次没能启动新会话，已丢弃 2 条没发出的输入；可以再点一次。')).toBeTruthy()
     expect(b.view.container.querySelector('[data-session-reset]')?.getAttribute('data-session-reset')).toBe('refused')
     await b.runtime.dispose()
   })
@@ -1213,6 +1215,32 @@ describe('Team create dialog route pre-check', () => {
     expect(buttons).toHaveLength(1)
     expect(buttons[0]!.textContent).toBe(zh.executionStartNewSession)
     expect(b.recoverMember).not.toHaveBeenCalled()
+    await b.runtime.dispose()
+  })
+
+  it('answers a switch with nothing left to save in one calm sentence, and keeps the mechanism words in its tips', async () => {
+    const b = await runtimeWithTeam({ initialProjects: true })
+    const base = b.status('member:discarded', 'w1', 'discarded', 'unavailable')
+    b.members.mockImplementation(async () => ({ ok: true, value: [{
+      ...base,
+      execution: { ...base.execution, availability: 'discarded' as const, presence: 'unavailable' as const },
+    } as never] }))
+    b.publishWorkspaceUpdate()
+    fireEvent.click(b.view.getByRole('button', { name: '团队' }))
+    await b.view.findByText('discarded')
+    // The screen was stale: another click already switched this address, so the ledger has nothing to save here.
+    b.abandonMemberSession.mockResolvedValueOnce({ ok: true, value: { kind: 'rejected', reason: 'binding-unavailable' } } as never)
+    fireEvent.click(within(actionsOf(b.view.container.querySelector('[data-execution-recovery]') as HTMLElement)).getAllByRole('button')[0]!)
+    const notice = await b.view.findByText('这次没能启动新会话，你待处理的输入还在。')
+    expect(notice.getAttribute('role'), 'a stale screen is not a failure').toBe('status')
+    // The reason token is mechanism text: it belongs in the tips, never on the row.
+    expect(notice.getAttribute('title')).toBe('binding-unavailable')
+    expect(b.view.queryByRole('alert')).toBeNull()
+    // The one reason that is not a failure at all: nothing is owed, so the row says so without a mechanism word.
+    b.abandonMemberSession.mockResolvedValueOnce({ ok: true, value: { kind: 'rejected', reason: 'no-open-attempt' } } as never)
+    fireEvent.click(within(actionsOf(b.view.container.querySelector('[data-execution-recovery]') as HTMLElement)).getAllByRole('button')[0]!)
+    expect(await b.view.findByText('这个地址已经没有要救的执行了，刷新就能看到现在的状态。')).toBeTruthy()
+    expect(b.view.queryByRole('alert')).toBeNull()
     await b.runtime.dispose()
   })
 

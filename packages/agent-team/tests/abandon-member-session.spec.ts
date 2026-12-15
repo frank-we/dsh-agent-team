@@ -663,6 +663,58 @@ describe('fresh-session recovery over a paused address', () => {
       .toMatchObject({ droppedInputCount: 2, switched: true })
   })
 
+  it('settles the account when a switch really happens, so two independent resets never read each other\'s number', async () => {
+    const adapter = new ScriptedAdapter()
+    const boot = await bootMemberHarness(adapter, 'jsonl', undefined, false, 'sqlite')
+    boots.push(boot)
+    const added = await boot.ctx.agentTeam.addMember({
+      requestId: requestId('abandon-settle'), workspaceId: boot.workspaceId,
+      handle: 'abandon-settle', description: 'Settlement', presetId: 'team-member', projectRefs: [],
+    })
+    const memberId2 = added.status.member.memberId
+    const ledger = (boot.ctx.agentTeam as unknown as { requireLedger(): AgentTeamLedger }).requireLedger()
+    const pauseOn = async (sessionId: SessionId, attemptId: string, pending: readonly string[]) => {
+      await ledger.recordRouteAdmissionPrepared({
+        actor: agentTeamHostActor(),
+        attempt: {
+          attemptId, memberId: memberId2, sessionId,
+          targetVersion: 0, intent: { provider: 'mock', model: 'pinned' }, route: { provider: 'mock', model: 'pinned' },
+        },
+        workspaceId: boot.workspaceId, phase: 'first', sessionCutoffSeq: 1, turn: 1, step: 1, pendingMessageIds: pending,
+      })
+      await ledger.recordRouteAdmissionPaused({ actor: agentTeamHostActor(), attemptId, stage: 'commit-unknown', detail: 'prepared and never closed' })
+    }
+    const typeInto = (text: string) => {
+      const live = (boot.ctx.agentTeam as unknown as {
+        executionHandleFor: (key: unknown) => { agent: { inbox: { append: (target: 'next-turn', message: unknown) => void } } } | undefined
+      }).executionHandleFor({ memberId: memberId2, workspaceId: boot.workspaceId })!
+      live.agent.inbox.append('next-turn', createUserMessage({ content: [{ type: 'text', text }], source: { kind: 'user' } }))
+    }
+    const first = ledger.executionBindingOf(memberId2, boot.workspaceId)!
+    await pauseOn(first.currentSessionId, 'attempt:settle-1', ['message:settle-a'])
+    typeInto('typed in the first pause')
+    // Click one refuses after the clear: two inputs are on this chain's account and nothing is settled.
+    const ledgerAny = ledger as unknown as { replaceExecutionBinding: (...args: never[]) => Promise<never> }
+    const original = ledgerAny.replaceExecutionBinding
+    ledgerAny.replaceExecutionBinding = (async () => { throw new Error('injected: no successor yet') }) as never
+    const refused = await boot.ctx.agentTeam.abandonMemberSession({ requestId: requestId('settle-1'), memberId: memberId2, workspaceId: boot.workspaceId })
+    ledgerAny.replaceExecutionBinding = original
+    expect(refused).toEqual({ kind: 'rejected', reason: 'restart-refused' })
+    expect(ledger.memberSessionResetOf(memberId2, boot.workspaceId)).toMatchObject({ droppedInputCount: 2, switched: false })
+    // Click two succeeds: it closes the chain and carries the whole chain's count.
+    const settled = await boot.ctx.agentTeam.abandonMemberSession({ requestId: requestId('settle-2'), memberId: memberId2, workspaceId: boot.workspaceId })
+    expect(settled.kind).toBe('restarted')
+    if (settled.kind !== 'restarted') return
+    expect(settled.droppedInputCount).toBe(0)
+    expect(ledger.memberSessionResetOf(memberId2, boot.workspaceId)).toMatchObject({ droppedInputCount: 2, switched: true })
+    // A second, independent reset on the successor: its row reads its own number, never the settled chain's.
+    const successor = ledger.executionBindingOf(memberId2, boot.workspaceId)!.currentSessionId
+    await pauseOn(successor, 'attempt:settle-2', ['message:settle-b'])
+    const independent = await boot.ctx.agentTeam.abandonMemberSession({ requestId: requestId('settle-3'), memberId: memberId2, workspaceId: boot.workspaceId })
+    expect(independent.kind).toBe('restarted')
+    expect(ledger.memberSessionResetOf(memberId2, boot.workspaceId)).toMatchObject({ droppedInputCount: 1, switched: true })
+  })
+
   it('reports the switch unfinished when the record of an already-cleared queue cannot land, and the retry records it', async () => {
     const adapter = new ScriptedAdapter()
     const boot = await bootMemberHarness(adapter, 'jsonl', undefined, false, 'sqlite')

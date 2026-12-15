@@ -713,12 +713,17 @@ interface Projection {
    */
   readonly routeAttempts: Map<string, RouteAttemptFoldState>
   readonly sessionResets: Map<string, readonly MemberSessionResetFold[]>
+  readonly resetSettlements: Map<string, SessionId>
 }
+
+const resetSettlementKey = (resetKey: string, previousSessionId: SessionId, previousGeneration: number): string =>
+  `${resetKey}\n${String(previousSessionId)}\n${previousGeneration}`
 
 export interface MemberSessionResetFold {
   readonly memberId: AgentTeamMemberId
   readonly workspaceId: WorkspaceId
   readonly previousSessionId: SessionId
+  readonly previousGeneration: number
   readonly successorSessionId: SessionId
   readonly droppedInputIds: readonly string[]
   readonly liveBefore: boolean
@@ -810,7 +815,7 @@ function emptyProjection(): Projection {
     directMarkersByMember: new Map(), activityMarkersByMember: new Map(), reminderMarkersByMember: new Map(), observationsByThread: new Map(), rulesVersion: 1, owners: new Map(), mentionedByProject: new Map(),
     mainSourcesByProject: new Map(), mainSourceByRef: new Map(), mainMarkers: new Map(), mainMarkersByMember: new Map(), mainAttention: new Map(), humanMainWatermarks: new Map(),
     controlFacts: new Map(), controlFactsByMember: new Map(),
-    profileModelOverrides: new Map(), modelTargetVersions: new Map(), modelTargetReceipts: new Map(), explicitModelTargets: new Set(), managementGrants: new Map(), routeAttempts: new Map(), sessionResets: new Map(),
+    profileModelOverrides: new Map(), modelTargetVersions: new Map(), modelTargetReceipts: new Map(), explicitModelTargets: new Set(), managementGrants: new Map(), routeAttempts: new Map(), sessionResets: new Map(), resetSettlements: new Map(),
     agentProfiles: new Map(), agentProfileRevisions: new Map(), desiredProfiles: new Map() }
 }
 
@@ -2733,11 +2738,20 @@ export class AgentTeamLedger {
     const proven = (this.state.sessionResets.get(key) ?? []).filter(reset => reset.dropped)
     const reset = proven.at(-1)
     if (reset === undefined) return undefined
+    let open = 0
+    let closed = 0
+    for (const record of proven) {
+      open += record.droppedInputIds.length
+      if (this.state.resetSettlements.get(resetSettlementKey(key, record.previousSessionId, record.previousGeneration)) === record.successorSessionId) {
+        closed = open
+        open = 0
+      }
+    }
     const binding = this.state.executionBindings.get(key)
     const switched = binding !== undefined && binding.state === 'active' && binding.currentSessionId === reset.successorSessionId
     return Object.freeze({
       sessionId: reset.successorSessionId,
-      droppedInputCount: proven.reduce((total, record) => total + record.droppedInputIds.length, 0),
+      droppedInputCount: switched ? closed : open,
       liveBefore: reset.liveBefore,
       switched,
     })
@@ -7624,10 +7638,10 @@ export class AgentTeamLedger {
       return
     }
     if (operation.kind === 'team/member-session-reset-intent') {
-      const { memberId: resetMemberId, workspaceId: resetWorkspaceId, previousSessionId, successorSessionId, droppedInputIds, liveBefore, dropped } = operation.data
+      const { memberId: resetMemberId, workspaceId: resetWorkspaceId, previousSessionId, previousGeneration, successorSessionId, droppedInputIds, liveBefore, dropped } = operation.data
       const resetKey = bindingKey(resetMemberId, resetWorkspaceId)
       target.sessionResets.set(resetKey, [...(target.sessionResets.get(resetKey) ?? []), {
-        memberId: resetMemberId, workspaceId: resetWorkspaceId, previousSessionId, successorSessionId, droppedInputIds, liveBefore, dropped,
+        memberId: resetMemberId, workspaceId: resetWorkspaceId, previousSessionId, previousGeneration, successorSessionId, droppedInputIds, liveBefore, dropped,
       }])
       return
     }
@@ -7644,7 +7658,11 @@ export class AgentTeamLedger {
     if (operation.kind === 'team/member-binding-replaced' || operation.kind === 'team/member-binding-retired'
       || operation.kind === 'team/member-execution-discarded') {
       const { binding } = operation.data
-      target.executionBindings.set(bindingKey(binding.memberId, binding.workspaceId), binding)
+      const key = bindingKey(binding.memberId, binding.workspaceId)
+      target.executionBindings.set(key, binding)
+      if (operation.kind === 'team/member-binding-replaced') {
+        target.resetSettlements.set(resetSettlementKey(key, operation.data.previousSessionId, operation.data.previousGeneration), binding.currentSessionId)
+      }
       return
     }
     if (operation.kind === 'team/member-binding-recycled') {
