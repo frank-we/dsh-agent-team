@@ -1785,14 +1785,14 @@ export default class AgentTeam extends TypertRemoteService {
       })
   }
 
-  private recoveryStrategyAt(address: WorkspaceExecutionKey, status: AgentTeamClientExecutionStatus): RecoveryStrategy {
+  private recoveryStrategyAt(address: WorkspaceExecutionKey, status: AgentTeamClientExecutionStatus, stranded: boolean): RecoveryStrategy {
     const binding = this.requireLedger().executionBindingOf(address.memberId, address.workspaceId)
     if (binding === undefined || binding.state === 'suspended' || binding.state === 'retired') return undefined
     if (binding.state === 'discarded') return 'new-session'
     if (status.diagnostic?.class === 'route-admission-paused') return 'new-session'
     if (this.openRouteAttemptOf(address) !== undefined) return 'new-session'
     const failure = status.diagnostic?.class
-    if (failure === undefined) return undefined
+    if (failure === undefined) return stranded ? 'resume' : undefined
     return RESUMABLE_FAILURES.has(failure) ? 'resume' : 'new-session'
   }
 
@@ -1814,19 +1814,22 @@ export default class AgentTeam extends TypertRemoteService {
     const held = this.executionOwners.lookup(key)?.handle
     const reset = ledger.memberSessionResetOf(memberId, workspaceId)
     const composition = actual === undefined ? undefined : this.compositionFailureOf(actual)
+    const memberState = ledger.getMember(memberId)?.state ?? 'inactive'
+    const rollover = binding?.state === 'active' && actual === undefined && held !== undefined && held.agent.session.id !== binding.currentSessionId
     const projected = projectWorkspaceExecution({
       workspaceId,
-      memberState: ledger.getMember(memberId)?.state ?? 'inactive',
+      memberState,
       binding,
       actualStatus: actual?.status,
-      rollover: binding?.state === 'active' && actual === undefined && held !== undefined && held.agent.session.id !== binding.currentSessionId,
+      rollover,
       diagnostics: this.diagnostics.read(key),
       noticeStop: this.noticeStopTextOf(key),
       ...(composition === undefined ? {} : { compositionFailure: composition }),
       ...(reset === undefined ? {} : { lastReset: reset }),
     })
-    // A lost composition names no action: its rebuild only succeeds once the composition composes again.
-    const strategy = composition === undefined ? this.recoveryStrategyAt(key, projected) : undefined
+    // A lost composition names no action; an address holding a binding with no running agent keeps the retry that reruns it.
+    const stranded = memberState === 'enabled' && binding?.state === 'active' && actual === undefined && !rollover
+    const strategy = composition === undefined ? this.recoveryStrategyAt(key, projected, stranded) : undefined
     return strategy === undefined ? projected : Object.freeze({ ...projected, strategy })
   }
 

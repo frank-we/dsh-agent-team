@@ -87,8 +87,9 @@ describe('the Member row speaks for the Workspace it is drawn in', () => {
       execution: {
         workspaceId: 'w2' as const, started: true, availability: 'unavailable' as const, presence: 'unavailable' as const,
         diagnostic: { class: 'preset-composition' as const, detail: 'preset missing' },
-        // The Host answers this failure with a retry entry; the fixture carries the same verdict, so this cell measures
-        // the recovery flow rather than the absence of an entry a real Host would have offered.
+        // Reachable only while the handle and the Binding disagree on the generation: the row can still name a lost
+        // composition there while the projection names no failure and offers the retry. The fixture carries that shape
+        // so this cell measures the recovery flow rather than the absence of an entry a real Host would have offered.
         strategy: 'resume' as const,
       },
     }
@@ -118,6 +119,7 @@ describe('the Member row speaks for the Workspace it is drawn in', () => {
       execution: {
         workspaceId: 'w2' as const, started: true, availability: 'unavailable' as const, presence: 'unavailable' as const,
         diagnostic: { class: 'preset-composition' as const, detail: 'preset missing' },
+        // The same shape as above: the row's reason outlives the generation that named it, so the entry is still there.
         strategy: 'resume' as const,
       },
     }

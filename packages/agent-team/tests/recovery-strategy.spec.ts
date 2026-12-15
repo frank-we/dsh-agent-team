@@ -108,4 +108,32 @@ describe('the recovery one address owes', () => {
     expect(strategyOf(suspendedRow.host, suspendedRow.memberId, suspendedRow.boot.workspaceId),
       'a suspended address owes no switch: its own action resumes it').toBeUndefined()
   })
+
+  it('names the retry a committed resume still owes while no agent answers it', async () => {
+    const { host, boot, ledger, memberId } = await member('strategy-stranded')
+    const addressOf = () => (host as unknown as {
+      executionStatusFor: (memberId: unknown, workspaceId: unknown) => {
+        readonly strategy?: string
+        readonly presence: string
+        readonly diagnostic?: { readonly class: string }
+      }
+    }).executionStatusFor(memberId, boot.workspaceId)
+    const held = ledger.executionBindingOf(memberId, boot.workspaceId)!
+    await host.suspendMemberAt({
+      requestId: requestId('strategy-stranded-suspend'), memberId, workspaceId: boot.workspaceId,
+      expectedSessionId: held.currentSessionId, expectedGeneration: held.generation,
+    })
+    const suspended = ledger.executionBindingOf(memberId, boot.workspaceId)!
+    // A resume whose activation never ran: the ledger holds an active Binding, nothing answers it, and no failure
+    // has a name — the whole state is that nothing runs.
+    await ledger.resumeExecutionBinding({
+      requestId: requestId('strategy-stranded-resume') as never, actor: agentTeamHostActor(), memberId,
+      workspaceId: boot.workspaceId, expectedSessionId: suspended.currentSessionId, expectedGeneration: suspended.generation,
+    })
+    expect(addressOf()).toMatchObject({ presence: 'unavailable', strategy: 'resume' })
+    expect(addressOf().diagnostic).toBeUndefined()
+    // That entry is the state's, not the address's: once a live generation answers, the retry it names is gone.
+    await host.recoverMember({ requestId: requestId('strategy-stranded-recover'), memberId, workspaceId: boot.workspaceId })
+    expect(addressOf().strategy).toBeUndefined()
+  })
 })
