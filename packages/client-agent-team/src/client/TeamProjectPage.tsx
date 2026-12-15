@@ -16,7 +16,7 @@ import type { TeamAvatarHuman } from './TeamAvatarStack.tsx'
 import { TeamCountBadge } from './TeamCountBadge.tsx'
 import { plainGist, taskStatusDot } from './team-formatters.ts'
 import { TeamStateDot } from './TeamStateDot.tsx'
-import { BoardCardActions, useBoardCardActions } from './BoardCardActions.tsx'
+import { BoardCardActions, canBeAddressed, useBoardCardActions } from './BoardCardActions.tsx'
 import { BoardCardFoot } from './BoardCardFoot.tsx'
 import { hostTaskRefLookup, jumpToTaskThread } from './refs.ts'
 import { hostThreadRefLookup, jumpToThread, resolvedThreadDestination } from './refs.ts'
@@ -266,7 +266,7 @@ export function TeamProjectPage({ workspaceId, projectRef, humanName, humanAvata
   // Every board row comes from the same Host projection the Agent tool reads.
   const boardItems = useMemo(() => [...taskBoard?.open ?? [], ...taskBoard?.finished ?? []], [taskBoard])
   const boardColumns = useMemo(() => BOARD_COLUMNS.map(column => ({ ...column, items: boardItems.filter(item => column.match(item.task.status)) })), [boardItems])
-  const boardRosters = useMemo(() => new Map([[String(workspaceId), members.map(status => ({ memberId: status.member.memberId, handle: status.member.handle }))]]), [members, workspaceId])
+  const boardRosters = useMemo(() => new Map([[String(workspaceId), members.filter(canBeAddressed).map(status => ({ memberId: status.member.memberId, handle: status.member.handle }))]]), [members, workspaceId])
   const boardNameOf = useCallback((memberId: AgentTeamMemberId): string => memberId === humanMemberId
     ? humanName
     : (members.find(status => status.member.memberId === memberId)?.member.handle ?? memberId), [members, humanMemberId, humanName])

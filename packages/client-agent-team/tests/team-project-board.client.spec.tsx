@@ -388,3 +388,21 @@ describe('the Project board wears the same Task commands as the Task board', () 
     await b.runtime.dispose()
   })
 })
+
+describe('the same state filter holds on the Project board mount', () => {
+  it('drops an archived Member from the menu here too', async () => {
+    const b = await runtimeWithTeam({ mode: 'team', workspaceId: 'w1', initialProjects: true, seedTaskStatus: 'todo', seededMessages: [
+      { body: '派给谁', occurredAt: '2026-10-14T09:00:00.000Z' },
+    ] })
+    await b.archiveMember({ requestId: 'archive-451-project', memberId: 'member:worker' })
+    const panel = await openProjectBoard(b)
+    fireEvent.click(within(panel).getByRole('button', { name: '派发' }))
+    const picker = await within(document.body).findByRole('group', { name: '派给谁' })
+    const rows = [...picker.querySelectorAll('button')].map(row => row.textContent ?? '')
+    // Two mount points, two call sites: this one is asserted on its own so a filter applied to
+    // only the Task board cannot pass on the strength of that cell.
+    expect(rows).toContain('builder')
+    expect(rows).not.toContain('worker')
+    await b.runtime.dispose()
+  })
+})

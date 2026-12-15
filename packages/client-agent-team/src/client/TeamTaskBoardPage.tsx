@@ -3,7 +3,7 @@ import type { AgentTeamMemberId, AgentTeamTaskBoardItem } from '@contexera/dsh-a
 import type { TeamConversationProps } from './slots.ts'
 import { formatAbsoluteTime, formatInboxTime, plainGist, taskStatusDot } from './team-formatters.ts'
 import { TeamStateDot } from './TeamStateDot.tsx'
-import { BoardCardActions, useBoardCardActions } from './BoardCardActions.tsx'
+import { BoardCardActions, canBeAddressed, useBoardCardActions } from './BoardCardActions.tsx'
 import { BoardCardFoot } from './BoardCardFoot.tsx'
 import projectCss from './project.module.css'
 import css from './conversation.module.css'
@@ -33,7 +33,7 @@ export function TeamTaskBoardPage({ useWorkspaces, loadTaskBoard, loadThreadHist
       setHumanMemberId(first !== undefined && first.ok ? first.value.humanMemberId : undefined)
       const rosters = await Promise.all(workspaces.map(async workspace => loadMembers({ workspaceId: workspace.workspaceId })))
       setMemberNames(new Map(rosters.flatMap(result => result.ok ? result.value.map(status => [status.member.memberId, status.member.handle] as const) : [])))
-      setRosters(new Map(workspaces.map((workspace, index) => [String(workspace.workspaceId), rosters[index]?.ok === true ? rosters[index].value.map(status => ({ memberId: status.member.memberId, handle: status.member.handle })) : []] as const)))
+      setRosters(new Map(workspaces.map((workspace, index) => [String(workspace.workspaceId), rosters[index]?.ok === true ? rosters[index].value.filter(canBeAddressed).map(status => ({ memberId: status.member.memberId, handle: status.member.handle })) : []] as const)))
     }
   }, [loadMembers, loadTaskBoard, workspaces])
   useEffect(() => { void refresh() }, [refresh])

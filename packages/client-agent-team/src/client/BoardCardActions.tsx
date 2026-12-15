@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
 import { Button, MenuSurface, useAnchoredPosition, useDismissOnOutsidePointer } from '@deepseek-ai/dsh-client-ui-primitives'
 import type {
+  AgentTeamClientMemberStatus,
   AgentTeamMemberId,
   AgentTeamTaskBoardItem,
   AgentTeamThreadHistory,
@@ -24,6 +25,10 @@ export interface BoardRosterMember {
 
 function mentionOf(handle: string): string {
   return handle.startsWith('@') ? handle : '@' + handle
+}
+
+export function canBeAddressed(status: AgentTeamClientMemberStatus): boolean {
+  return status.member.state !== 'inactive' && status.member.state !== 'archived'
 }
 
 function lastMentionOf(history: AgentTeamThreadHistory): { readonly mentions: readonly AgentTeamMemberId[]; readonly occurredAt: string } | undefined {

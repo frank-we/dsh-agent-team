@@ -565,3 +565,48 @@ describe('the remind control follows who is accountable', () => {
     await waitFor(() => { expect(within(surface).queryByRole('button', { name: '提醒' })).toBeNull() })
   })
 })
+
+describe('the dispatch menu lists only Members a Message can still reach', () => {
+  const openPicker = async (b: Bench): Promise<HTMLElement> => {
+    fireEvent.click(within(await openTheBoard(b)).getByRole('button', { name: '派发' }))
+    return await within(document.body).findByRole('group', { name: '派给谁' })
+  }
+  const rowsOf = (picker: HTMLElement): readonly string[] =>
+    [...picker.querySelectorAll('button')].map(row => row.textContent ?? '')
+
+  it('leaves an archived Member out of the menu and keeps everyone else in it', async () => {
+    const b = await runtimeWithTeam(boardSeed)
+    await b.archiveMember({ requestId: 'archive-451', memberId: 'member:worker' })
+    const rows = rowsOf(await openPicker(b))
+    // Positive control first: the menu still holds the others, so the zero below is one row
+    // leaving rather than the whole surface failing to render.
+    expect(rows).toContain('builder')
+    expect(rows).not.toContain('worker')
+  })
+
+  it('offers exactly the Members whose state can still take a Message', async () => {
+    const b = await runtimeWithTeam(boardSeed)
+    await b.archiveMember({ requestId: 'archive-451-b', memberId: 'member:worker' })
+    const offered = rowsOf(await openPicker(b)).filter(label => label !== '确认派发').sort()
+    // The expected set is read from the roster itself under the Host's own rule, not restated
+    // as a literal list: a row the Host would drop from its candidates is a row this menu may not offer.
+    const reachable = ((await b.members({ workspaceId: 'w1' })) as unknown as { value: readonly AgentTeamClientMemberStatus[] }).value
+      .filter(status => status.member.state !== 'inactive' && status.member.state !== 'archived')
+      .map(status => status.member.handle).sort()
+    expect(offered).toStrictEqual(reachable)
+    expect(reachable).not.toContain('worker')
+  })
+
+  it('still writes the archived accountable handle, because filtering the menu is not filtering names', async () => {
+    const b = await runtimeWithTeam(boardSeed)
+    const base = b.loadTaskBoard.getMockImplementation()! as BoardAnswer
+    await b.archiveMember({ requestId: 'archive-451-c', memberId: 'member:worker' })
+    setAccountable(b, base, 'member:worker' as AgentTeamMemberId)
+    const surface = await openTheBoard(b)
+    fireEvent.click(within(surface).getByRole('button', { name: '催一下' }))
+    await waitFor(() => { expect(b.reply).toHaveBeenCalledTimes(1) })
+    // He is gone from the menu but he still owns this outcome, so the card keeps naming him by
+    // handle. A new Message to him still misses — that is the Host's candidate filter, out of scope here.
+    expect((b.reply.mock.calls[0]![0] as { body?: string }).body).toBe('@worker 这个任务等你推进：现在到哪一步？卡在哪就直说。')
+  })
+})
