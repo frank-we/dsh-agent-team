@@ -166,6 +166,13 @@ it('edits one Member personal persona and leaves the shared template and the oth
   expect(await area.getByRole('button', { name: '保存个人配置' }).count()).toBe(0)
   expect(await area.locator('textarea').count()).toBe(0)
 
+  const noteBeforeEntry = await area.evaluate(element => {
+    const note = element.querySelector('[data-personal-desired-note]') as HTMLElement | null
+    const entry = Array.from(element.querySelectorAll('button')).find(button => button.textContent === '去左栏改人设') as HTMLElement | undefined
+    if (note === null || entry === undefined) return false
+    return (entry.compareDocumentPosition(note) & Node.DOCUMENT_POSITION_PRECEDING) === Node.DOCUMENT_POSITION_PRECEDING
+  })
+  expect(noteBeforeEntry, 'the desired-version sentence must not follow the control it is not describing').toBe(true)
   await area.getByRole('button', { name: '去左栏改人设' }).click()
   const persona = editor.getByRole('textbox', { name: /^人设/ })
   await expect.poll(async () => await persona.evaluate(element => element === document.activeElement)).toBe(true)
