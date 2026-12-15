@@ -560,9 +560,9 @@ export type AgentTeamAbandonMemberSessionResult =
     readonly droppedInputCount: number
   }
   /**
-   * The successor is bound but the attempt's abandonment did not land, so the pause this
-   * address owes is still owed: the same request retries and converges, and the block a
-   * reader sees is the honest one.
+   * The switch has not finished: the successor is bound and the attempt not yet abandoned, or the
+   * input already left and the record of it did not land. Either way the same request re-enters and
+   * converges, and a refusal would claim a switch that never moved the address.
    */
   | { readonly kind: 'unresolved'; readonly status: AgentTeamAgentMemberStatus }
   | { readonly kind: 'rejected'; readonly reason: AgentTeamAbandonMemberSessionRejection }

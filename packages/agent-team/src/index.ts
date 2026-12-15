@@ -2606,7 +2606,7 @@ export default class AgentTeam extends TypertRemoteService {
             dropped: true,
           })
         } catch {
-          return rejected('restart-refused')
+          return Object.freeze({ kind: 'unresolved' as const, status: this.memberStatus(this.requireLedger().getMember(request.memberId) ?? member) })
         }
         let recycled: Awaited<ReturnType<AgentTeamLedger['replaceExecutionBinding']>>
         try {

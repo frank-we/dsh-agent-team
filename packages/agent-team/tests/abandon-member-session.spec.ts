@@ -663,6 +663,53 @@ describe('fresh-session recovery over a paused address', () => {
       .toMatchObject({ droppedInputCount: 2, switched: true })
   })
 
+  it('reports the switch unfinished when the record of an already-cleared queue cannot land, and the retry records it', async () => {
+    const adapter = new ScriptedAdapter()
+    const boot = await bootMemberHarness(adapter, 'jsonl', undefined, false, 'sqlite')
+    boots.push(boot)
+    const added = await boot.ctx.agentTeam.addMember({
+      requestId: requestId('abandon-record-gap'), workspaceId: boot.workspaceId,
+      handle: 'abandon-record-gap', description: 'Record gap', presetId: 'team-member', projectRefs: [],
+    })
+    const memberId2 = added.status.member.memberId
+    const ledger = (boot.ctx.agentTeam as unknown as { requireLedger(): AgentTeamLedger }).requireLedger()
+    const binding = ledger.executionBindingOf(memberId2, boot.workspaceId)!
+    const attemptId = 'attempt:abandon-record-gap'
+    await ledger.recordRouteAdmissionPrepared({
+      actor: agentTeamHostActor(),
+      attempt: {
+        attemptId, memberId: memberId2, sessionId: binding.currentSessionId,
+        targetVersion: 0, intent: { provider: 'mock', model: 'pinned' }, route: { provider: 'mock', model: 'pinned' },
+      },
+      workspaceId: boot.workspaceId, phase: 'first', sessionCutoffSeq: 1, turn: 1, step: 1, pendingMessageIds: ['message:record-gap'],
+    })
+    await ledger.recordRouteAdmissionPaused({ actor: agentTeamHostActor(), attemptId, stage: 'commit-unknown', detail: 'prepared and never closed' })
+    // The completion record is the second write: the first (what the switch is about to drop) still lands.
+    const ledgerAny = ledger as unknown as { recordMemberSessionResetIntent: (request: { dropped: boolean }) => Promise<unknown> }
+    const original = ledgerAny.recordMemberSessionResetIntent
+    let intents = 0
+    ledgerAny.recordMemberSessionResetIntent = (async (request: { dropped: boolean }) => {
+      intents += 1
+      if (request.dropped) throw new Error('injected: the record of the cleared queue could not be written')
+      return original.call(ledgerAny, request)
+    }) as never
+    const requestId2 = requestId('abandon-record-gap-session')
+    const result = await boot.ctx.agentTeam.abandonMemberSession({ requestId: requestId2, memberId: memberId2, workspaceId: boot.workspaceId })
+    ledgerAny.recordMemberSessionResetIntent = original
+    // Not a refusal: the input already left, so claiming "nothing happened" would be the lie the record exists to prevent.
+    expect(result.kind).toBe('unresolved')
+    expect(intents).toBe(2)
+    expect(ledger.sessionResetIntentOf(requestId2)?.droppedInputIds).toEqual(['message:record-gap'])
+    expect(ledger.memberSessionResetOf(memberId2, boot.workspaceId)).toBeUndefined()
+    expect(ledger.executionBindingOf(memberId2, boot.workspaceId)).toEqual(binding)
+    // The same request re-enters, records what the first attempt cleared, and only then moves the address.
+    const retry = await boot.ctx.agentTeam.abandonMemberSession({ requestId: requestId2, memberId: memberId2, workspaceId: boot.workspaceId })
+    expect(retry.kind).toBe('restarted')
+    if (retry.kind === 'restarted') expect(retry.droppedInputCount).toBe(1)
+    expect(ledger.memberSessionResetOf(memberId2, boot.workspaceId))
+      .toMatchObject({ droppedInputCount: 1, switched: true, liveBefore: true })
+  })
+
   it('takes real work on the successor after the recovery: a new turn on the new Session, none on the retired one', async () => {
     const adapter = new ScriptedAdapter()
     const boot = await bootMemberHarness(adapter, 'jsonl', undefined, false, 'sqlite')
