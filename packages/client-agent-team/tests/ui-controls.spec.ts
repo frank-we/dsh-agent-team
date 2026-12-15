@@ -145,7 +145,13 @@ describe('every visible control belongs to one of the six classes, and no file g
         const hits = countIn(file, RAW[name])
         // A file with no row may not carry one at all; a file with a row may not grow.
         const allowed = budget?.[name] ?? 0
-        if (hits.length > allowed) failures.push(MESSAGE + relative + ':' + hits[allowed] + ' ' + name + ' outside the control list')
+        if (hits.length > allowed) {
+          // A line named twice is the smuggled one; otherwise the first hit past the budget is.
+          const doubled = hits.find((line, index) => hits.indexOf(line) !== index)
+          const where = doubled ?? hits[allowed]!
+          const census = doubled === undefined ? '' : ' (recorded ' + allowed + ', found at ' + hits.join(', ') + ')'
+          failures.push(MESSAGE + relative + ':' + where + ' ' + name + ' outside the control list' + census)
+        }
       }
     }
     expect(failures).toStrictEqual([])
