@@ -1785,10 +1785,10 @@ export default class AgentTeam extends TypertRemoteService {
       })
   }
 
-  private recoveryStrategyAt(address: WorkspaceExecutionKey, status: AgentTeamClientExecutionStatus, stranded: boolean): RecoveryStrategy {
+  private recoveryStrategyAt(address: WorkspaceExecutionKey, status: AgentTeamClientExecutionStatus, memberState: 'enabled' | 'suspended' | 'inactive' | 'archived', stranded: boolean): RecoveryStrategy {
     const ledger = this.requireLedger()
     const binding = ledger.executionBindingOf(address.memberId, address.workspaceId)
-    if (binding === undefined) return ledger.getMember(address.memberId)?.state === 'enabled' && status.presence === 'error' ? 'resume' : undefined
+    if (binding === undefined) return memberState === 'enabled' && status.presence === 'error' ? 'resume' : undefined
     if (binding.state === 'suspended' || binding.state === 'retired') return undefined
     if (binding.state === 'discarded') return 'new-session'
     if (status.diagnostic?.class === 'route-admission-paused') return 'new-session'
@@ -1831,7 +1831,7 @@ export default class AgentTeam extends TypertRemoteService {
     })
     // Every reason this address names carries the retry that heals it, and an address holding a binding with no running agent keeps that retry too.
     const stranded = memberState === 'enabled' && binding?.state === 'active' && actual === undefined && !rollover
-    const strategy = this.recoveryStrategyAt(key, projected, stranded)
+    const strategy = this.recoveryStrategyAt(key, projected, memberState, stranded)
     return strategy === undefined ? projected : Object.freeze({ ...projected, strategy })
   }
 
