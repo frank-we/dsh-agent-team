@@ -133,6 +133,10 @@ const coordinatorOptions = (scene: Scene) => (scene.team as unknown as {
 }).contextManagement.options
 const statusOf = (scene: Scene) =>
   scene.team.members().find(entry => entry.member.memberId === scene.memberId)!
+/** The client projection of one address, read through the Host's own entry. */
+const executionOf = (scene: Scene) =>
+  scene.team.membersForClient({ workspaceId: scene.workspaceId })
+    .find(entry => entry.member.memberId === scene.memberId)!.execution!
 const resolver = (scene: Scene) => (scene.team as unknown as {
   resolveActivationSource: (memberId: AgentTeamMemberId) => { readonly kind: string; readonly detail?: string }
 }).resolveActivationSource.bind(scene.team)
@@ -592,6 +596,37 @@ describe('AgentTeam origin activation effects', () => {
     await live!.agent.whenIdle()
     expect(live!.agent.session.ownEvents().filter(event => event.type === 'user/message' && event.data.id === message.id),
       'the recovered generation takes ordinary input exactly once').toHaveLength(1)
+  }, 60_000)
+
+  it('offers the retry at an address with no Binding that reports a failure, whatever class it named', async () => {
+    const adapter = new ScriptedAdapter()
+    const harness = await bootMemberHarness(adapter, 'jsonl', undefined, false, 'sqlite')
+    boots.push(harness)
+    const team = harness.ctx.agentTeam
+    const recorded = recordPuts(team)
+    const ledger = team['ledger']!
+    harness.presets.failingMount = true
+    const added = await team.addMember({
+      requestId: requestId('unbound-add'), workspaceId: harness.workspaceId,
+      handle: 'unbound', description: '', presetId: 'team-member', projectRefs: [],
+    })
+    const subject: Scene = { harness, team, ledger, memberId: added.status.member.memberId,
+      adapter, workspaceId: harness.workspaceId, recorded }
+    expect(bindingOf(subject) !== undefined, 'the failed first activation leaves no Binding to name a target').toBe(false)
+    const failed = executionOf(subject)
+    // What this pins is the position, not the class: every failed activation
+    // writes the same slot, so a mount that never reaches a Binding, a refused
+    // stored Session and an unreadable one all land here. The scene is the mount
+    // failure; the predicate is the presence that slot gives the projection.
+    expect(failed.diagnostic?.class, 'the class the slot named is carried through unchanged').toBe('preset-composition')
+    expect([failed.started, failed.availability, failed.presence],
+      'an unstarted address reports the failure instead of posing as idle').toEqual([false, 'not-started', 'error'])
+    expect(failed.strategy, 'no Binding plus a failed start keeps the retry that starts it').toBe('resume')
+
+    harness.presets.failingMount = false
+    await team.recoverMember({ requestId: requestId('unbound-recover'), memberId: subject.memberId, workspaceId: harness.workspaceId })
+    expect(handle(subject) !== undefined, 'the retry the projection named is the entry that starts it').toBe(true)
+    expect(executionOf(subject).strategy, 'the running generation withdraws the retry').toBe(undefined)
   }, 60_000)
 
   it('refuses an activation whose origin Binding is retired instead of resuming the compat Session', async () => {
