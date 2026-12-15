@@ -96,6 +96,7 @@ import type {
   AgentTeamMemberWorkspaceJoinedOperation,
   AgentTeamMemberBindingCreatedOperation,
   AgentTeamMemberBindingReplacedOperation,
+  AgentTeamMemberSessionResetIntentOperation,
   AgentTeamMemberBindingRetiredOperation,
   AgentTeamMemberExecutionDiscardedOperation,
   AgentTeamMemberBindingSuspendedOperation,
@@ -130,6 +131,7 @@ import type {
   AgentTeamRouteAdmissionCancelledOperation,
   AgentTeamRouteAdmissionRecoveredOperation,
   AgentTeamRouteAdmissionAbandonedOperation,
+  AgentTeamHostMemberSessionResetIntentRequest,
   AgentTeamHostRouteAttemptRequest,
   AgentTeamHostRouteStopRequest,
   AgentTeamHostRouteCommitRequest,
@@ -710,6 +712,16 @@ interface Projection {
    * nothing here is a second authority — the operations are the record.
    */
   readonly routeAttempts: Map<string, RouteAttemptFoldState>
+  readonly sessionResets: Map<string, MemberSessionResetFold>
+}
+
+export interface MemberSessionResetFold {
+  readonly memberId: AgentTeamMemberId
+  readonly workspaceId: WorkspaceId
+  readonly previousSessionId: SessionId
+  readonly successorSessionId: SessionId
+  readonly droppedInputIds: readonly string[]
+  readonly liveBefore: boolean
 }
 
 /** One route admission attempt as the fold currently derives it from the operations seen. */
@@ -797,7 +809,7 @@ function emptyProjection(): Projection {
     directMarkersByMember: new Map(), activityMarkersByMember: new Map(), reminderMarkersByMember: new Map(), observationsByThread: new Map(), rulesVersion: 1, owners: new Map(), mentionedByProject: new Map(),
     mainSourcesByProject: new Map(), mainSourceByRef: new Map(), mainMarkers: new Map(), mainMarkersByMember: new Map(), mainAttention: new Map(), humanMainWatermarks: new Map(),
     controlFacts: new Map(), controlFactsByMember: new Map(),
-    profileModelOverrides: new Map(), modelTargetVersions: new Map(), modelTargetReceipts: new Map(), explicitModelTargets: new Set(), managementGrants: new Map(), routeAttempts: new Map(),
+    profileModelOverrides: new Map(), modelTargetVersions: new Map(), modelTargetReceipts: new Map(), explicitModelTargets: new Set(), managementGrants: new Map(), routeAttempts: new Map(), sessionResets: new Map(),
     agentProfiles: new Map(), agentProfileRevisions: new Map(), desiredProfiles: new Map() }
 }
 
@@ -2700,6 +2712,19 @@ export class AgentTeamLedger {
     return this.state.routeAttempts
   }
 
+  sessionResetIntentOf(requestId: AgentTeamRequestId): AgentTeamMemberSessionResetIntentOperation['data'] | undefined {
+    const stored = this.state.byRequest.get(`agent-team:session-reset-intent:${String(requestId)}` as AgentTeamRequestId)
+    return stored !== undefined && stored.kind === 'team/member-session-reset-intent' ? stored.data : undefined
+  }
+
+  memberSessionResetOf(memberId: AgentTeamMemberId, workspaceId: WorkspaceId): { readonly sessionId: SessionId; readonly droppedInputCount: number; readonly liveBefore: boolean } | undefined {
+    const key = bindingKey(memberId, workspaceId)
+    const reset = this.state.sessionResets.get(key)
+    if (reset === undefined) return undefined
+    if (this.state.executionBindings.get(key)?.currentSessionId !== reset.successorSessionId) return undefined
+    return Object.freeze({ sessionId: reset.successorSessionId, droppedInputCount: reset.droppedInputIds.length, liveBefore: reset.liveBefore })
+  }
+
   private requireHostActor(actor: AgentTeamActor): void {
     if (actor.kind !== 'host') throw new Error('route admission records require Host authority')
   }
@@ -3102,6 +3127,45 @@ export class AgentTeamLedger {
       await this.table.put(operation.operationId, operation)
       this.applyAndAdvanceProjectionVersion(operation)
       return this.committed(this.executionBindingResult(operation))
+    })
+  }
+
+  recordMemberSessionResetIntent(request: AgentTeamHostMemberSessionResetIntentRequest): Promise<AgentTeamLedgerResult<AgentTeamOperationReceipt>> {
+    return this.enqueue(async () => {
+      const requestId = `agent-team:session-reset-intent:${String(request.requestId)}` as AgentTeamRequestId
+      const existing = this.state.byRequest.get(requestId)
+      if (existing !== undefined) {
+        if (existing.kind !== 'team/member-session-reset-intent'
+          || existing.data.memberId !== request.memberId || existing.data.workspaceId !== request.workspaceId
+          || existing.data.previousSessionId !== request.expectedSessionId
+          || existing.data.previousGeneration !== request.expectedGeneration
+          || existing.data.successorSessionId !== request.successorSessionId
+          || existing.data.liveBefore !== request.liveBefore
+          || !isDeepStrictEqual([...existing.data.droppedInputIds], [...request.droppedInputIds])) {
+          this.throwRequestCollision(requestId)
+        }
+        return this.resolved(this.receipt(existing))
+      }
+      this.requireHostActor(request.actor)
+      const member = this.requireMember(request.memberId)
+      if (member.state !== 'enabled') throw new Error(`Agent Member '${member.memberId}' cannot reset a Session: ${member.state}`)
+      if (!this.participatesIn(member.memberId, request.workspaceId)) throw new Error(`Agent Member '${member.memberId}' does not participate in Workspace '${request.workspaceId}'`)
+      const held = this.state.executionBindings.get(bindingKey(member.memberId, request.workspaceId))
+      if (held === undefined || held.state !== 'active') throw new Error(`Agent Member '${member.memberId}' has no active Binding in Workspace '${request.workspaceId}' to reset`)
+      if (held.currentSessionId !== request.expectedSessionId || held.generation !== request.expectedGeneration) throw new Error(`Agent Member '${member.memberId}' holds a different Binding in Workspace '${request.workspaceId}' than the one this reset expects`)
+      if (request.successorSessionId === held.currentSessionId) throw new Error(`Agent Member '${member.memberId}' names its own Sessions as the successor of a reset`)
+      const operation: AgentTeamMemberSessionResetIntentOperation = Object.freeze({
+        ...this.operationBase({ requestId, actor: request.actor }, this.nextSequence()), kind: 'team/member-session-reset-intent',
+        data: Object.freeze({
+          memberId: member.memberId, workspaceId: request.workspaceId,
+          previousSessionId: held.currentSessionId, previousGeneration: held.generation,
+          successorSessionId: request.successorSessionId, droppedInputIds: Object.freeze([...request.droppedInputIds]),
+          liveBefore: request.liveBefore,
+        }),
+      })
+      await this.table.put(operation.operationId, operation)
+      this.applyAndAdvanceProjectionVersion(operation)
+      return this.committed(this.receipt(operation))
     })
   }
 
@@ -5390,6 +5454,8 @@ export class AgentTeamLedger {
         )
       case 'team/member-workspace-joined':
         return [{ kind: 'workspace', workspaceId: operation.data.workspaceId }]
+      case 'team/member-session-reset-intent':
+        return [{ kind: 'workspace', workspaceId: operation.data.workspaceId }]
       case 'team/member-binding-created':
       case 'team/member-binding-replaced':
       case 'team/member-binding-retired':
@@ -5627,6 +5693,7 @@ export class AgentTeamLedger {
       case 'team/route-admission-abandoned':
       case 'team/project-owner-added':
       case 'team/project-owner-removed':
+      case 'team/member-session-reset-intent':
       case 'team/member-binding-created':
       case 'team/member-binding-replaced':
       case 'team/member-binding-retired':
@@ -6668,6 +6735,21 @@ export class AgentTeamLedger {
       }
       return
     }
+    if (operation.kind === 'team/member-session-reset-intent') {
+      const { memberId: resetMemberId, workspaceId: resetWorkspaceId, previousSessionId, previousGeneration, successorSessionId, droppedInputIds } = operation.data
+      if (operation.actor.kind !== 'host' || operation.actor.handle !== 'agent-team') throw new Error('invalid Member Session reset intent authority')
+      const member = projection.members.get(resetMemberId)
+      const prior = projection.executionBindings.get(bindingKey(resetMemberId, resetWorkspaceId))
+      if (member === undefined || member.state !== 'enabled'
+        || !this.participatesInFrom(projection, resetMemberId, resetWorkspaceId)
+        || prior === undefined || prior.state !== 'active'
+        || prior.currentSessionId !== previousSessionId || prior.generation !== previousGeneration
+        || successorSessionId === previousSessionId
+        || droppedInputIds.some(id => id.trim() === '')) {
+        throw new Error('invalid Member Session reset intent')
+      }
+      return
+    }
     if (operation.kind === 'team/member-binding-created') {
       const { binding } = operation.data
       if (operation.actor.kind !== 'host' || operation.actor.handle !== 'agent-team') throw new Error('invalid Member Binding creation authority')
@@ -7520,6 +7602,13 @@ export class AgentTeamLedger {
       // A Main stream Attention row is private state, not an observation log:
       // only the delta moves, so replay re-derives the same standing.
       this.applyInboxDelta(target, operation.data.inbox)
+      return
+    }
+    if (operation.kind === 'team/member-session-reset-intent') {
+      const { memberId: resetMemberId, workspaceId: resetWorkspaceId, previousSessionId, successorSessionId, droppedInputIds, liveBefore } = operation.data
+      target.sessionResets.set(bindingKey(resetMemberId, resetWorkspaceId), {
+        memberId: resetMemberId, workspaceId: resetWorkspaceId, previousSessionId, successorSessionId, droppedInputIds, liveBefore,
+      })
       return
     }
     if (operation.kind === 'team/member-binding-created') {

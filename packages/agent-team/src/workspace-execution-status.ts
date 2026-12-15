@@ -3,6 +3,7 @@ import type { WorkspaceId } from '@deepseek-ai/dsh-workspace'
 import type { ExecutionDiagnosticSlots } from './execution-diagnostics.ts'
 import type {
   AgentTeamClientExecutionStatus,
+  AgentTeamClientSessionReset,
   AgentTeamWorkspaceExecutionBinding,
 } from './types.ts'
 
@@ -14,9 +15,15 @@ export interface WorkspaceExecutionFacts {
   readonly rollover: boolean
   readonly diagnostics: ExecutionDiagnosticSlots | undefined
   readonly noticeStop: string | undefined
+  readonly lastReset?: AgentTeamClientSessionReset
 }
 
 export function projectWorkspaceExecution(facts: WorkspaceExecutionFacts): AgentTeamClientExecutionStatus {
+  const status = projectExecution(facts)
+  return facts.lastReset === undefined ? status : Object.freeze({ ...status, lastReset: facts.lastReset })
+}
+
+function projectExecution(facts: WorkspaceExecutionFacts): AgentTeamClientExecutionStatus {
   const started = facts.binding !== undefined
   if (facts.memberState !== 'enabled') {
     return Object.freeze({

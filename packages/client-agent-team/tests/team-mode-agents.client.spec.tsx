@@ -661,6 +661,38 @@ describe('Team agent surfaces', () => {
     }
   })
 
+  it('reports what a Session reset discarded from the projection, with the same number after a refresh', async () => {
+    const b = await runtimeWithTeam({ mode: 'team', workspaceId: 'w1', initialProjects: true })
+    const reset = (count: number, liveBefore: boolean) => ({
+      ...b.status('member:builder', 'w1', 'builder', 'available'),
+      execution: {
+        ...b.status('member:builder', 'w1', 'builder', 'available').execution,
+        workspaceId: 'w1',
+        lastReset: { sessionId: 'session:builder-next', droppedInputCount: count, liveBefore },
+      },
+    })
+    b.members.mockImplementation(async () => ({ ok: true, value: [reset(2, true)] }))
+    expect(await b.view.findByText('已换到新会话：丢弃了 2 条没发出的输入')).toBeTruthy()
+    const sentence = b.view.container.querySelector('[data-session-reset]') as HTMLElement
+    expect(sentence.getAttribute('data-session-reset')).toBe('switched')
+    // A refresh installs the same projection: both the sentence and its number survive it.
+    b.publishProjectUpdate()
+    await new Promise(resolve => setTimeout(resolve, 60))
+    expect(b.view.container.querySelector('[data-session-reset-dropped]')?.getAttribute('data-session-reset-dropped')).toBe('2')
+    // The number is the projection's: a different one is reported, not a word this row writes for itself.
+    b.members.mockImplementation(async () => ({ ok: true, value: [reset(3, true)] }))
+    b.publishProjectUpdate()
+    await waitFor(() => expect(b.view.container.querySelector('[data-session-reset-dropped]')?.getAttribute('data-session-reset-dropped')).toBe('3'))
+    // Nothing to report is not the same as reporting zero, and an address that never held a live Session has its own word.
+    b.members.mockImplementation(async () => ({ ok: true, value: [reset(0, false)] }))
+    b.publishProjectUpdate()
+    await waitFor(() => expect(b.view.container.querySelector('[data-session-reset]')).toBeNull())
+    b.members.mockImplementation(async () => ({ ok: true, value: [reset(1, false)] }))
+    b.publishProjectUpdate()
+    expect(await b.view.findByText('已拉起新会话：丢弃了 1 条没发出的输入')).toBeTruthy()
+    await b.runtime.dispose()
+  })
+
   it('follows a Session swap only in the Workspace whose Session the seat shows', async () => {
     const b = await runtimeWithTeam({ mode: 'team', workspaceId: 'w1', initialProjects: true })
     fireEvent.click(b.view.getByRole('button', { name: '团队' }))

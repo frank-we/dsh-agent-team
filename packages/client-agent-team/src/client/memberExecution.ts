@@ -24,6 +24,7 @@ export interface MemberExecutionView {
    * Absent is this address having no answer — never a licence to repeat the Member-wide aggregate in its place.
    */
   readonly capabilityState?: AgentTeamClientMemberStatus['capabilityState']
+  readonly lastReset?: AgentTeamClientExecutionStatus['lastReset']
 }
 
 /**
@@ -56,6 +57,7 @@ export function memberExecutionView(status: AgentTeamClientMemberStatus, workspa
     ...(sessionId === undefined ? {} : { sessionId }),
     openable: scoped.availability === 'active' && sessionId !== undefined,
     capabilityState: status.capabilityState,
+    ...(scoped.lastReset === undefined ? {} : { lastReset: scoped.lastReset }),
   }
 }
 

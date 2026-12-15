@@ -1783,6 +1783,7 @@ export default class AgentTeam extends TypertRemoteService {
     const binding = ledger.executionBindingOf(memberId, workspaceId)
     const actual = this.actualExecutionAgentAt(key)
     const held = this.executionOwners.lookup(key)?.handle
+    const reset = ledger.memberSessionResetOf(memberId, workspaceId)
     return projectWorkspaceExecution({
       workspaceId,
       memberState: ledger.getMember(memberId)?.state ?? 'inactive',
@@ -1791,6 +1792,7 @@ export default class AgentTeam extends TypertRemoteService {
       rollover: binding?.state === 'active' && actual === undefined && held !== undefined && held.agent.session.id !== binding.currentSessionId,
       diagnostics: this.diagnostics.read(key),
       noticeStop: this.noticeStopTextOf(key),
+      ...(reset === undefined ? {} : { lastReset: reset }),
     })
   }
 
@@ -2505,6 +2507,10 @@ export default class AgentTeam extends TypertRemoteService {
       // A retry after an unresolved address re-enters with the successor already bound: the transition
       // this request committed answers for itself, and only the abandonment is left to land.
       const stored = this.requireLedger().operationCommittedBy(requestId)
+      const storedIntent = this.requireLedger().sessionResetIntentOf(requestId)
+      if (storedIntent !== undefined && (storedIntent.memberId !== address.memberId || storedIntent.workspaceId !== address.workspaceId)) {
+        throw new Error(`agent-team: request id '${String(requestId)}' was reused with a different operation or payload`)
+      }
       const transitioned = stored !== undefined
       // Ownership, not existence: a stored record answers for this request only when it is this address's own
       // rebind onto the Binding it holds; any other committed operation under this id is a caller violation the ledger answers as a collision.
@@ -2546,8 +2552,20 @@ export default class AgentTeam extends TypertRemoteService {
           }
         }
       }
-      const inboxBefore = handle === undefined ? [] : this.queuedInputOf(handle.agent).map(message => message.id)
+      const frozenInputIds = storedIntent?.droppedInputIds
+        ?? [...new Set([...attempt.pendingMessageIds, ...(handle === undefined ? [] : this.queuedInputOf(handle.agent).map(message => message.id))])]
       if (!transitioned) {
+        const successor = storedIntent?.successorSessionId ?? this.newAddressSessionId()
+        // The record lands before the first message is discarded: a switch that fails after it still names what it lost.
+        try {
+          await this.requireLedger().recordMemberSessionResetIntent({
+            requestId, actor: agentTeamHostActor(), memberId: request.memberId, workspaceId: request.workspaceId,
+            expectedSessionId: bound.currentSessionId, expectedGeneration: bound.generation,
+            successorSessionId: successor, droppedInputIds: frozenInputIds, liveBefore: handle !== undefined,
+          })
+        } catch {
+          return rejected('restart-refused')
+        }
         // The old generation's pending input leaves here message by message: the default cancel discards
         // each with a logged splice, and one it cannot discard refuses the switch — no successor inherits it.
         if (handle !== undefined) {
@@ -2563,7 +2581,6 @@ export default class AgentTeam extends TypertRemoteService {
           }
           if (!cleared) return rejected('pending-input-uncanceled')
         }
-        const successor = this.newAddressSessionId()
         let recycled: Awaited<ReturnType<AgentTeamLedger['replaceExecutionBinding']>>
         try {
           recycled = await this.requireLedger().replaceExecutionBinding({
@@ -2612,7 +2629,7 @@ export default class AgentTeam extends TypertRemoteService {
         kind: 'restarted' as const,
         receipt,
         status: this.memberStatus(this.requireLedger().getMember(request.memberId) ?? member),
-        droppedInputCount: new Set([...attempt.pendingMessageIds, ...inboxBefore]).size,
+        droppedInputCount: frozenInputIds.length,
       })
     })
   }

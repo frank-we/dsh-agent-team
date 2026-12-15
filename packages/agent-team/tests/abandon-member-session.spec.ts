@@ -526,7 +526,7 @@ describe('fresh-session recovery over a paused address', () => {
     // so nothing in this process holds a generation for it. The attempt's `pendingMessageIds` are the
     // durable record the prepared operation wrote — seeded here, because a gate-produced pause's queue is
     // the L4-①/m05 shape, not this one. What this cell proves is exactly: no live Agent + the attempt
-    // records pending ⇒ typed `pending-input-uncanceled`, with the Binding and the pause untouched.
+    // records pending ⇒ the reset happens, and the count it reports is written before the input leaves.
     const adapter = new ScriptedAdapter()
     const first = await bootMemberHarness(adapter, 'jsonl', undefined, false, 'sqlite')
     boots.push(first)
@@ -568,6 +568,91 @@ describe('fresh-session recovery over a paused address', () => {
     // The number is not a value that lives only in this answer: the same message id still reads back from the durable
     // attempt record, so a second Host recomputes the same count instead of trusting what this call returned.
     expect(reopened.routeAttemptStates().get(attemptId)?.pendingMessageIds).toEqual(['message:cold-pending'])
+    // The reset's own snapshot is durable too, and a Host that took no part in it reads the same one.
+    expect(reopened.memberSessionResetOf(memberId2, boot.workspaceId)).toMatchObject({ droppedInputCount: 1, liveBefore: false })
+    const third = await bootMemberHarness(adapter, 'jsonl', { root: first.root }, false, 'sqlite')
+    boots.push(third)
+    const reread = (third.ctx.agentTeam as unknown as { requireLedger(): AgentTeamLedger }).requireLedger()
+    expect(reread.memberSessionResetOf(memberId2, third.workspaceId)).toMatchObject({ droppedInputCount: 1, liveBefore: false })
+  })
+
+  it('counts what the live Session holds as well as what the attempt named, and a refresh reads the same number', async () => {
+    const adapter = new ScriptedAdapter()
+    const boot = await bootMemberHarness(adapter, 'jsonl', undefined, false, 'sqlite')
+    boots.push(boot)
+    const added = await boot.ctx.agentTeam.addMember({
+      requestId: requestId('abandon-live-n'), workspaceId: boot.workspaceId,
+      handle: 'abandon-live-n', description: 'Live input', presetId: 'team-member', projectRefs: [],
+    })
+    const memberId2 = added.status.member.memberId
+    const ledger = (boot.ctx.agentTeam as unknown as { requireLedger(): AgentTeamLedger }).requireLedger()
+    const binding = ledger.executionBindingOf(memberId2, boot.workspaceId)!
+    const attemptId = 'attempt:abandon-live-n'
+    await ledger.recordRouteAdmissionPrepared({
+      actor: agentTeamHostActor(),
+      attempt: {
+        attemptId, memberId: memberId2, sessionId: binding.currentSessionId,
+        targetVersion: 0, intent: { provider: 'mock', model: 'pinned' }, route: { provider: 'mock', model: 'pinned' },
+      },
+      workspaceId: boot.workspaceId, phase: 'first', sessionCutoffSeq: 1, turn: 1, step: 1, pendingMessageIds: ['message:attempt-pending'],
+    })
+    await ledger.recordRouteAdmissionPaused({ actor: agentTeamHostActor(), attemptId, stage: 'commit-unknown', detail: 'prepared and never closed' })
+    // One more input the attempt never named: the user typed it into the live Session after the pause.
+    const live = (boot.ctx.agentTeam as unknown as {
+      executionHandleFor: (key: unknown) => { agent: { inbox: { append: (target: 'next-turn', message: unknown) => void } } } | undefined
+    }).executionHandleFor({ memberId: memberId2, workspaceId: boot.workspaceId })!
+    const typed = createUserMessage({ content: [{ type: 'text', text: 'typed after the pause' }], source: { kind: 'user' } })
+    live.agent.inbox.append('next-turn', typed)
+    const result = await boot.ctx.agentTeam.abandonMemberSession({ requestId: requestId('abandon-live-n-session'), memberId: memberId2, workspaceId: boot.workspaceId })
+    expect(result.kind).toBe('restarted')
+    if (result.kind !== 'restarted') return
+    expect(result.droppedInputCount, 'the attempt id and the inbox message are two inputs, not one').toBe(2)
+    // Durable, and read by a Host that took no part in the reset: the sentence survives a refresh with the same number.
+    const reopened = await bootMemberHarness(adapter, 'jsonl', { root: boot.root }, false, 'sqlite')
+    boots.push(reopened)
+    const reread = (reopened.ctx.agentTeam as unknown as { requireLedger(): AgentTeamLedger }).requireLedger()
+    expect(reread.memberSessionResetOf(memberId2, reopened.workspaceId)).toMatchObject({ droppedInputCount: 2, liveBefore: true })
+  })
+
+  it('names the inputs it discards even when the switch then refuses, so no reset is a silent loss', async () => {
+    const adapter = new ScriptedAdapter()
+    const boot = await bootMemberHarness(adapter, 'jsonl', undefined, false, 'sqlite')
+    boots.push(boot)
+    const added = await boot.ctx.agentTeam.addMember({
+      requestId: requestId('abandon-refused-n'), workspaceId: boot.workspaceId,
+      handle: 'abandon-refused-n', description: 'Refused switch', presetId: 'team-member', projectRefs: [],
+    })
+    const memberId2 = added.status.member.memberId
+    const ledger = (boot.ctx.agentTeam as unknown as { requireLedger(): AgentTeamLedger }).requireLedger()
+    const binding = ledger.executionBindingOf(memberId2, boot.workspaceId)!
+    const attemptId = 'attempt:abandon-refused-n'
+    await ledger.recordRouteAdmissionPrepared({
+      actor: agentTeamHostActor(),
+      attempt: {
+        attemptId, memberId: memberId2, sessionId: binding.currentSessionId,
+        targetVersion: 0, intent: { provider: 'mock', model: 'pinned' }, route: { provider: 'mock', model: 'pinned' },
+      },
+      workspaceId: boot.workspaceId, phase: 'first', sessionCutoffSeq: 1, turn: 1, step: 1, pendingMessageIds: ['message:attempt-pending'],
+    })
+    await ledger.recordRouteAdmissionPaused({ actor: agentTeamHostActor(), attemptId, stage: 'commit-unknown', detail: 'prepared and never closed' })
+    const live = (boot.ctx.agentTeam as unknown as {
+      executionHandleFor: (key: unknown) => { agent: { inbox: { append: (target: 'next-turn', message: unknown) => void } } } | undefined
+    }).executionHandleFor({ memberId: memberId2, workspaceId: boot.workspaceId })!
+    const typed = createUserMessage({ content: [{ type: 'text', text: 'typed before a refused switch' }], source: { kind: 'user' } })
+    live.agent.inbox.append('next-turn', typed)
+    const requestId2 = requestId('abandon-refused-n-session')
+    const ledgerAny = ledger as unknown as { replaceExecutionBinding: (...args: never[]) => Promise<never> }
+    const original = ledgerAny.replaceExecutionBinding
+    ledgerAny.replaceExecutionBinding = (async () => { throw new Error('injected: the successor Binding could not be written') }) as never
+    const result = await boot.ctx.agentTeam.abandonMemberSession({ requestId: requestId2, memberId: memberId2, workspaceId: boot.workspaceId })
+    ledgerAny.replaceExecutionBinding = original
+    expect(result).toEqual({ kind: 'rejected', reason: 'restart-refused' })
+    // The cancel runs before the switch, so the input is gone; the record naming it was written before the cancel.
+    // Either half alone is a silent loss: the ids are on the medium and this address claims no reset happened.
+    const written = ledger.sessionResetIntentOf(requestId2)
+    expect(written, 'the reset wrote what it was about to discard before it discarded it').toBeDefined()
+    expect([...(written?.droppedInputIds ?? [])].sort()).toEqual(['message:attempt-pending', typed.id].sort())
+    expect(ledger.memberSessionResetOf(memberId2, boot.workspaceId), 'a refused switch reports no reset').toBeUndefined()
   })
 
   it('takes real work on the successor after the recovery: a new turn on the new Session, none on the retired one', async () => {

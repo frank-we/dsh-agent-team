@@ -893,6 +893,16 @@ function AgentRow({ workspaceId, leaveWorkspace, status, current, refreshedRoste
             : <Button variant="outline" size="sm" onClick={() => { void recover('restart') }}>{t('executionRetry')}</Button>}
         </div>
       </div>}
+      {view.lastReset !== undefined && view.lastReset.droppedInputCount > 0 && (
+        <p
+          className={css.editHint}
+          role="status"
+          data-session-reset={view.lastReset.liveBefore ? 'switched' : 'started'}
+          data-session-reset-dropped={view.lastReset.droppedInputCount}
+        >
+          {t(view.lastReset.liveBefore ? 'executionResetSwitched' : 'executionResetStarted', { count: view.lastReset.droppedInputCount })}
+        </p>
+      )}
       {!archiving && rowAlert !== undefined && <div className={css.rowAlert} role="alert">{rowAlert}</div>}
       {archiving && (
         <Modal
