@@ -56,7 +56,7 @@ function ok<T>(value: T): RemoteResult<T> { return { ok: true, value } }
 afterEach(cleanup)
 
 function bench(remote = vi.fn(async () => ok(tree))) {
-  const readFile = vi.fn(async () => ({ ok: true as const, value: { kind: 'found' as const, text: 'body', truncated: false, byteSize: 4 } }))
+  const readFile = vi.fn(async (request: { readonly path: string }) => ({ ok: true as const, value: { kind: 'found' as const, text: 'body', truncated: false, byteSize: 4, echoed: request.path } }))
   const view = render(<MemberMemoryTree workspaceId={workspaceId} memberId={memberId} memberMemoryFile={readFile as never} memberMemory={remote as never} t={t} />)
   return { view, remote, readFile }
 }
@@ -110,7 +110,7 @@ describe('MemberMemoryTree: two panes, folders folded until asked', () => {
     fireEvent.click(await waitFor(() => view.getByRole('button', { name: '展开 notes' })))
     fireEvent.click(view.getByRole('button', { name: /entry\.md/ }))
     await waitFor(() => { expect(view.container.querySelector('[data-memory-content-pane] [data-member-memory-path]')?.textContent).toBe('notes/entry.md') })
-    expect(readFile.mock.calls.map(call => (call[0] as { path: string }).path)).toEqual(['memory.md', 'notes/entry.md'])
+    expect(readFile.mock.calls.map(([request]) => request.path)).toEqual(['memory.md', 'notes/entry.md'])
     expect(view.container.querySelector('[data-memory-content-pane]')?.textContent).toContain('body')
   })
 
