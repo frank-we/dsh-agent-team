@@ -1270,6 +1270,36 @@ describe('Team create dialog route pre-check', () => {
     await b.runtime.dispose()
   })
 
+  it('answers a refusal that weighed no attempt with the state and the act that changes it', async () => {
+    const b = await runtimeWithTeam({ initialProjects: true })
+    const base = b.status('member:discarded', 'w1', 'discarded', 'unavailable')
+    b.members.mockImplementation(async () => ({ ok: true, value: [{
+      ...base,
+      execution: { ...base.execution, availability: 'discarded' as const, presence: 'unavailable' as const, strategy: 'new-session' as const },
+    } as never] }))
+    b.publishWorkspaceUpdate()
+    fireEvent.click(b.view.getByRole('button', { name: '团队' }))
+    await b.view.findByText('discarded')
+    // Three refusals mean this entry had nothing to try: busy, never run, paused Member. The dropped/kept answer
+    // would close on "try again" — the one button that cannot succeed while that state holds — so each refusal
+    // instead names the state and the act that changes it, and leaves the entry where it is.
+    for (const [reason, sentence] of [
+      ['running', zh.executionResetRunning],
+      ['no-binding', zh.executionResetNoExecution],
+      ['member-not-enabled', zh.executionResetMemberNotEnabled],
+    ] as const) {
+      b.abandonMemberSession.mockResolvedValueOnce({ ok: true, value: { kind: 'rejected', reason } } as never)
+      fireEvent.click(within(actionsOf(b.view.container.querySelector('[data-execution-recovery]') as HTMLElement)).getAllByRole('button')[0]!)
+      const notice = await b.view.findByText(sentence)
+      expect(notice.getAttribute('role'), `${reason} is a state, not a failed attempt`).toBe('status')
+      // The reason token carries no count and no verdict: it is mechanism text and belongs in the tips, never on the row.
+      expect(notice.getAttribute('title')).toBeNull()
+      expect(b.view.queryByRole('alert')).toBeNull()
+      expect(within(actionsOf(b.view.container.querySelector('[data-execution-recovery]') as HTMLElement)).getAllByRole('button')).toHaveLength(1)
+    }
+    await b.runtime.dispose()
+  })
+
   it('gives a discarded address the same reset entry, because the retry is a no-op there', async () => {
     const b = await runtimeWithTeam({ initialProjects: true })
     const base = b.status('member:discarded', 'w1', 'discarded', 'unavailable')

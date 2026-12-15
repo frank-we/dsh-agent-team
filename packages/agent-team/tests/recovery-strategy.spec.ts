@@ -61,12 +61,17 @@ describe('the recovery one address owes', () => {
       ['capabilityApply', 'capability-apply', 'new-session'],
       ['preTurnCancellation', 'session-refused', 'new-session'],
       ['routePause', 'notification-stopped', 'resume'],
-      ['routePause', 'route-admission-paused', 'resume'],
     ] as const) {
       diagnostics.set(key, slot, failure === 'runtime' ? 'model failed' : { class: failure, detail: failure })
       expect(strategyOf(host, memberId, boot.workspaceId), `${failure} decides this address's one entry`).toBe(expected)
       diagnostics.clear(key, slot)
     }
+    // A pause outlives the attempt that raised it. Judged after the whitelist it would read as a failure a retry
+    // heals, drawing 【重试这次执行】 on a row whose retry provably answers "still paused"; judged before it, the
+    // row offers the one entry that acts. Strategy A is what will turn that retry into a real resume in place.
+    diagnostics.set(key, 'routePause', { class: 'route-admission-paused', detail: 'latched with no attempt left' })
+    expect(strategyOf(host, memberId, boot.workspaceId), 'a pause is judged before the whitelist, not through it').toBe('new-session')
+    diagnostics.clear(key, 'routePause')
   })
 
   it('resumes a pause only while this exact Session is the one holding it', async () => {

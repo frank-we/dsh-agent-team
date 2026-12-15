@@ -1,6 +1,7 @@
 import type { SessionId } from '@deepseek-ai/dsh-session'
 import { Fragment, useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
 import type {
+  AgentTeamAbandonMemberSessionRejection,
   AgentTeamAddMemberFromProfileRequest,
   AgentTeamAddMemberRequest,
   AgentTeamCheckMemberModelRouteResult,
@@ -600,6 +601,17 @@ export function TeamAgentsPanel({ workspaceId, workspaceNameOf, loadMembers, sub
   )
 }
 
+/** Refusals that weigh no attempt at all: no input count, no red, and no "try again" belongs to them. */
+function resetDirectionKeyOf(reason: AgentTeamAbandonMemberSessionRejection):
+  'executionResetRunning' | 'executionResetNoExecution' | 'executionResetMemberNotEnabled' | undefined {
+  switch (reason) {
+    case 'running': return 'executionResetRunning'
+    case 'no-binding': return 'executionResetNoExecution'
+    case 'member-not-enabled': return 'executionResetMemberNotEnabled'
+    default: return undefined
+  }
+}
+
 function resetSentenceOf(reset: NonNullable<ReturnType<typeof memberExecutionView>['lastReset']>): TeamKey {
   if (!reset.switched) return reset.droppedInputCount > 0 ? 'executionResetRefused' : 'executionResetRefusedNoDrops'
   if (reset.liveBefore) return reset.droppedInputCount > 0 ? 'executionResetSwitched' : 'executionResetSwitchedNoDrops'
@@ -641,7 +653,7 @@ function AgentRow({ workspaceId, leaveWorkspace, status, current, refreshedRoste
   const [dialog, setDialog] = useState<'edit' | 'memory' | 'management'>()
   const [archiving, setArchiving] = useState(false)
   const [rowAlert, setRowAlert] = useState<string>()
-  const [sessionNotice, setSessionNotice] = useState<{ readonly text: string; readonly tip?: string }>()
+  const [sessionNotice, setSessionNotice] = useState<{ readonly text: string; readonly tip?: string; readonly nothingLeft?: true }>()
   const [archivePending, setArchivePending] = useState(false)
   const [archiveStalled, setArchiveStalled] = useState(false)
   /** The request id this confirmation window owns: a retry inside the window replays it, a new window mints another. */
@@ -749,8 +761,13 @@ function AgentRow({ workspaceId, leaveWorkspace, status, current, refreshedRoste
         setSessionNotice({ text: t('executionResetRefusedNoDrops'), tip: result.error.message })
         return
       }
+      const direction = result.value.kind === 'rejected' ? resetDirectionKeyOf(result.value.reason) : undefined
+      if (direction !== undefined) {
+        setSessionNotice({ text: t(direction) })
+        return
+      }
       if (result.value.kind === 'rejected' && result.value.reason === 'no-open-attempt') {
-        setSessionNotice({ text: t('executionResetNothingToSave') })
+        setSessionNotice({ text: t('executionResetNothingToSave'), nothingLeft: true })
         return
       }
       if (result.value.kind !== 'restarted') {
@@ -817,9 +834,8 @@ function AgentRow({ workspaceId, leaveWorkspace, status, current, refreshedRoste
     observedFlight.current = flight
     void settleArchive(flight.requestId, flight)
   }, [departureKey, departures])
-  // A Workspace this Member has not started has no Session to open, and the row says so instead of offering an action
-  // that cannot resolve. Disabling the button would not be honest either: the row styles show no disabled shape, so a
-  // refused click would look exactly like a working one.
+  // A Workspace this Member has not started has no Session to open: the row says so rather than offering an action that
+  // cannot resolve, and draws no disabled shape — a refused click would look exactly like a working one.
   const sessionId = view.sessionId
   // The failure keeps its line whether or not this Workspace has a Session; the missing Session is a second, later fact.
   const locationNote = failureLocationNote(status, view, workspaceId, t)
@@ -918,7 +934,7 @@ function AgentRow({ workspaceId, leaveWorkspace, status, current, refreshedRoste
           {t(resetSentenceOf(view.lastReset), { count: view.lastReset.droppedInputCount })}
         </p>
       )}
-      {sessionNotice !== undefined && !resetOffered && (
+      {sessionNotice !== undefined && !(sessionNotice.nothingLeft === true && resetOffered) && (
         <p className={css.editHint} role="status" data-session-notice {...(sessionNotice.tip === undefined ? {} : { title: sessionNotice.tip })}>
           {sessionNotice.text}
         </p>

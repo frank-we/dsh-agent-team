@@ -439,7 +439,7 @@ const ORDINARY_READ_OPERATION_KINDS: ReadonlySet<AgentTeamOperation['kind']> = n
 
 type RecoveryStrategy = 'resume' | 'new-session' | undefined
 
-/** The failures a retry heals in place; every other one is a Session that only a fresh one can replace. */
+/** The failures a retry heals in place; a pause is listed for strategy A alone and judged before this set, never through it. */
 const RESUMABLE_FAILURES: ReadonlySet<AgentTeamMemberDiagnosticClass> = new Set<AgentTeamMemberDiagnosticClass>([
   'activation', 'preset-composition', 'runtime', 'notification-stopped', 'route-admission-paused',
 ])
@@ -1789,6 +1789,7 @@ export default class AgentTeam extends TypertRemoteService {
     const binding = this.requireLedger().executionBindingOf(address.memberId, address.workspaceId)
     if (binding === undefined || binding.state === 'suspended' || binding.state === 'retired') return undefined
     if (binding.state === 'discarded') return 'new-session'
+    if (status.diagnostic?.class === 'route-admission-paused') return 'new-session'
     if (this.openRouteAttemptOf(address) !== undefined) return 'new-session'
     const failure = status.diagnostic?.class
     if (failure === undefined) return undefined
