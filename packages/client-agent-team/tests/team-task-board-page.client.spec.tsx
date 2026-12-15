@@ -605,8 +605,9 @@ describe('the dispatch menu lists only Members a Message can still reach', () =>
     const surface = await openTheBoard(b)
     fireEvent.click(within(surface).getByRole('button', { name: '催一下' }))
     await waitFor(() => { expect(b.reply).toHaveBeenCalledTimes(1) })
-    // He is gone from the menu but he still owns this outcome, so the card keeps naming him by
-    // handle. A new Message to him still misses — that is the Host's candidate filter, out of scope here.
-    expect((b.reply.mock.calls[0]![0] as { body?: string }).body).toBe('@worker 这个任务等你推进：现在到哪一步？卡在哪就直说。')
+    // He is gone from the menu but he still owns this outcome, so the sentence keeps naming him by
+    // handle. Only his presence is asserted here: the exact wording belongs to the nudge cells, so a
+    // regression in the name guard cannot make this cell red for another cell's reason.
+    expect((b.reply.mock.calls[0]![0] as { body?: string }).body).toContain('@worker')
   })
 })
