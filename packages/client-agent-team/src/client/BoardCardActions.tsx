@@ -45,6 +45,7 @@ export interface BoardCardActionsState {
   readonly chosen: ReadonlyMap<AgentTeamThreadRef, ReadonlySet<string>>
   readonly mentions: ReadonlyMap<AgentTeamThreadRef, TeamLastMention>
   readonly error: string | undefined
+  readonly unreached: string | undefined
   readonly humanMemberId: AgentTeamMemberId | undefined
   readonly rosterOf: (item: AgentTeamTaskBoardItem) => readonly BoardRosterMember[]
   readonly openPicker: (item: AgentTeamTaskBoardItem) => void
@@ -69,8 +70,10 @@ export function useBoardCardActions({ items, rosters, humanMemberId, nameOf, loa
   const [sending, setSending] = useState<ReadonlySet<AgentTeamThreadRef>>(new Set())
   const [dispatching, setDispatching] = useState<AgentTeamThreadRef>()
   const [chosen, setChosen] = useState<ReadonlyMap<AgentTeamThreadRef, ReadonlySet<string>>>(new Map())
+  const [pickedIds, setPickedIds] = useState<ReadonlyMap<AgentTeamThreadRef, ReadonlyMap<string, AgentTeamMemberId>>>(new Map())
   const [mentions, setMentions] = useState<ReadonlyMap<AgentTeamThreadRef, TeamLastMention>>(new Map())
   const [error, setError] = useState<string>()
+  const [unreached, setUnreached] = useState<string>()
 
   useEffect(() => {
     if (items === undefined) return
@@ -106,7 +109,7 @@ export function useBoardCardActions({ items, rosters, humanMemberId, nameOf, loa
     return name === undefined ? t(key).replace('@{name} ', '') : t(key, { name: name.replace(/^@/, '') })
   }
 
-  const send = (item: AgentTeamTaskBoardItem, body: string): void => {
+  const send = (item: AgentTeamTaskBoardItem, body: string, expected?: readonly BoardRosterMember[]): void => {
     if (sending.has(item.threadRef)) return
     const revision = revisions.get(item.threadRef)
     if (revision === undefined) {
@@ -114,6 +117,7 @@ export function useBoardCardActions({ items, rosters, humanMemberId, nameOf, loa
       return
     }
     setError(undefined)
+    setUnreached(undefined)
     setSending(current => new Set(current).add(item.threadRef))
     void reply({ requestId: mintRequestId(), workspaceId: item.workspaceId, threadRef: item.threadRef, body, baseRevision: revision }).then(result => {
       setSending(current => { const next = new Set(current); next.delete(item.threadRef); return next })
@@ -126,6 +130,11 @@ export function useBoardCardActions({ items, rosters, humanMemberId, nameOf, loa
         setRevisions(current => new Map(current).set(item.threadRef, value.thread.revision))
         setDispatching(undefined)
         forgetChoice(item.threadRef)
+        const missed = expected?.filter(entry => !value.directMarkers.some(marker => marker.memberId === entry.memberId)) ?? []
+        if (missed.length > 0) {
+          setUnreached(t('boardDispatchUnreached', { names: missed.map(entry => entry.handle).join('、') }))
+          return
+        }
         reveal(item)
         return
       }
@@ -152,6 +161,7 @@ export function useBoardCardActions({ items, rosters, humanMemberId, nameOf, loa
     chosen,
     mentions,
     error,
+    unreached,
     humanMemberId,
     rosterOf: item => rosters.get(String(item.workspaceId)) ?? [],
     openPicker: item => { setDispatching(item.threadRef) },
@@ -160,12 +170,18 @@ export function useBoardCardActions({ items, rosters, humanMemberId, nameOf, loa
       setDispatching(current => current === item.threadRef ? undefined : current)
     },
     toggleMember: (item, handle) => {
-      setChosen(current => {
+      const picked = new Set(chosen.get(item.threadRef) ?? [])
+      const adding = !picked.has(handle)
+      if (adding) picked.add(handle)
+      else picked.delete(handle)
+      setChosen(current => { const next = new Map(current); next.set(item.threadRef, picked); return next })
+      setPickedIds(current => {
         const next = new Map(current)
-        const picked = new Set(next.get(item.threadRef) ?? [])
-        if (picked.has(handle)) picked.delete(handle)
-        else picked.add(handle)
-        next.set(item.threadRef, picked)
+        const ids = new Map(next.get(item.threadRef) ?? [])
+        const member = (rosters.get(String(item.workspaceId)) ?? []).find(entry => entry.handle === handle)
+        if (adding && member !== undefined) ids.set(handle, member.memberId)
+        else ids.delete(handle)
+        next.set(item.threadRef, ids)
         return next
       })
     },
@@ -176,7 +192,13 @@ export function useBoardCardActions({ items, rosters, humanMemberId, nameOf, loa
       const listed = roster.map(member => member.handle).filter(candidate => picked.has(candidate))
       const seen = new Set(listed)
       const handles = [...listed, ...[...picked].filter(candidate => !seen.has(candidate))]
-      send(item, handles.map(mentionOf).join(' ') + ' ' + t('dispatchDraft'))
+      // The pick is frozen when it is made: a later roster re-read must not drop the Members this line names.
+      const ids = pickedIds.get(item.threadRef) ?? new Map<string, AgentTeamMemberId>()
+      const frozen = [...picked].flatMap(handle => {
+        const memberId = ids.get(handle)
+        return memberId === undefined ? [] : [{ handle, memberId }]
+      })
+      send(item, handles.map(mentionOf).join(' ') + ' ' + t('dispatchDraft'), frozen)
     },
     nudge: item => { send(item, draftOf('nudgeDraft', item)) },
     remind: item => { send(item, draftOf('remindDraft', item)) },
