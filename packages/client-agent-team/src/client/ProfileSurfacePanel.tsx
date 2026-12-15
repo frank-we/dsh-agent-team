@@ -5,10 +5,7 @@ import {
   applicationKey,
   applicationSummary,
   axisKey,
-  personaNoteKey,
-  recordNote,
   submissionKey,
-  targetCompareKey,
   type ProfileSubmissionState,
   type ProfileTargetState,
 } from './profile-surface.ts'
@@ -43,20 +40,14 @@ export function ProfileSurfacePanel({ workspaceId, desired, actual, submission, 
   const version = versionOf?.(String(application.revisionId))
   const axes = axesOf(actual)
   const summary = applicationSummary(desired, application, axes.length)
-  const targetVersion = versionOf?.(desired.revisionId)
-  const compare = targetCompareKey(desired, application, targetVersion, version)
-  const record = recordNote(application, axes.length)
-  const persona = personaNoteKey(axes)
 
   return <section className={css.panel} data-address="this">
     {submission !== undefined && <p className={css.submission}>{t(submissionKey(submission))}</p>}
     {summary !== undefined && <p className={summary === 'profileTargetApplied' ? css.applied : css.incomplete}>{t(summary)}</p>}
-    {compare !== undefined && <p className={css.incomplete} data-profile-compare="">{t('profileTargetCompare', { target: String(targetVersion), actual: String(version) })}</p>}
     <p className={css.application} data-profile-application={application.kind}>
       <span className={css.applicationLabel}>{t(applicationKey(application))}</span>
       {version === undefined ? null : ` · ${t('profileOverviewVersion', { version })}`}
     </p>
-    {record !== undefined && <p className={css.application} data-profile-record="">{t(record)}</p>}
     <ul className={css.axes}>
       {axes.length === 0
         ? <li data-axis="unreported">{t(axisKey(undefined))}</li>
@@ -65,6 +56,5 @@ export function ProfileSurfacePanel({ workspaceId, desired, actual, submission, 
           <span data-axis={axis.state.kind}>{t(axisKey(axis.state))}</span>
         </li>)}
     </ul>
-    {persona !== undefined && <p className={css.incomplete} data-profile-persona="">{t(persona)}</p>}
   </section>
 }

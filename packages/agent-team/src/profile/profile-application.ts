@@ -184,14 +184,7 @@ export class ProfileApplications implements AgentTeamProfileApplications {
     const installed = new Map<AgentTeamProfileFieldName, AgentTeamProfileInstallOutcome>()
     for (const field of INSTALLABLE) {
       if (!configured.has(field)) continue
-      try {
-        installed.set(field, this.installOne(field, { key: capture.key, agent: capture.agent }, effective.config))
-      } catch (error: unknown) {
-        // An executor that throws has still produced a fact: without this record the address would keep the previous
-        // revision and the page would have nothing to read after the settled signal.
-        return this.recordFailure(capture, desired, 'capability-apply-failed',
-          `'${field}' threw while installing: ${error instanceof Error ? error.message : String(error)}`)
-      }
+      installed.set(field, this.installOne(field, { key: capture.key, agent: capture.agent }, effective.config))
     }
     const reason = pendingReasonOf(installed)
     const record: ApplicationRecord = {

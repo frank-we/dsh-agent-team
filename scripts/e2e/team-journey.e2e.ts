@@ -3022,8 +3022,6 @@ it('drives the complete opt-in Agent Team journey in real Web', async () => {
   const stackStarted = await scaffold.ctx.agentTeam.startThreadForAgent(inboxAgent, {
     requestId: 'm2-09-stack-task' as never, workspaceId: inboxWorkspace.id, projectRef: deliveryProject.projectRef,
     kind: 'task', body: '叠放校验：谁在这个 Task 上 @human',
-    goal: '叠放校验：@human 只落在一个 Task 上',
-    gates: Object.freeze(['1440 与 390 都不横向滚动', '只有 Project 成员能 Claim']),
   })
   if (stackStarted.kind !== 'committed') throw new Error(`stack fixture was rejected: ${stackStarted.kind}`)
   const stackTaskRef = stackStarted.task!.taskRef

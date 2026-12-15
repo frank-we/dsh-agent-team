@@ -5964,7 +5964,6 @@ export default class AgentTeam extends TypertRemoteService {
       onFailure: (error: unknown) => {
         this.ctx.logger.warn(`agent-team: Profile application failed for ${this.memberScope(key.memberId, agent.session.id)}: ${error instanceof Error ? error.message : String(error)}`)
       },
-      onFinished: () => this.emitPresenceChanged(key.workspaceId),
     })
   }
 

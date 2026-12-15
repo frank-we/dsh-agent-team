@@ -442,7 +442,7 @@ export function AgentEditorDialog({ status, workspaceId, workspaceNameOf, update
             {feedback !== undefined && feedback.severity === 'rejection' && <p role="alert" className={createCss.error}>{t(feedback.key)}</p>}
             {notice !== undefined && <p role="alert" className={createCss.error}>{notice}</p>}
           </div>
-          <MemberProfileSection service={memberProfiles} memberId={memberId} workspaceId={workspaceId} loadModels={loadModels} subscribeChanges={subscribeChanges} {...(workspaceNameOf === undefined ? {} : { workspaceNameOf })} t={t} />
+          <MemberProfileSection service={memberProfiles} memberId={memberId} workspaceId={workspaceId} loadModels={loadModels} {...(workspaceNameOf === undefined ? {} : { workspaceNameOf })} t={t} />
         </div>
       </form>
     </Modal>
