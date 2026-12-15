@@ -3,6 +3,7 @@
  * answer and the dispatcher read this field, so no two of them can disagree on one screen.
  */
 import { afterEach, describe, expect, it } from 'vitest'
+import { WorkspaceId } from '@deepseek-ai/dsh-workspace'
 import { MemoryMediaPool, MemoryStorageBackend } from './helpers/memory-backend.ts'
 import { AgentTeamLedger, agentTeamHostActor } from '../src/ledger.ts'
 import { bootMemberHarness, requestId, ScriptedAdapter, type MemberBootResult } from './helpers/member-boot.ts'
@@ -135,5 +136,25 @@ describe('the recovery one address owes', () => {
     // That entry is the state's, not the address's: once a live generation answers, the retry it names is gone.
     await host.recoverMember({ requestId: requestId('strategy-stranded-recover'), memberId, workspaceId: boot.workspaceId })
     expect(addressOf().strategy).toBeUndefined()
+  })
+
+  it('keeps no entry for an address that bound nothing and has no failure to name', async () => {
+    const { host, boot, ledger, memberId } = await member('strategy-unbound')
+    const beta = WorkspaceId('workspace:strategy-unbound-beta')
+    boot.workspaces.set(beta, { id: beta, path: `${boot.root}/beta`, attachSession: async () => {} })
+    await host.joinWorkspace({ requestId: requestId('strategy-unbound-join'), workspaceId: beta, memberId })
+    const betaStatus = () => (host as unknown as {
+      executionStatusFor: (memberId: unknown, workspaceId: unknown) => {
+        readonly strategy?: string
+        readonly presence: string
+        readonly diagnostic?: { readonly class: string }
+      }
+    }).executionStatusFor(memberId, beta)
+    expect(ledger.executionBindingOf(memberId, beta)).toBeUndefined()
+    // Participating with nothing bound and nothing failed is not a state a retry answers: it must stay without an entry,
+    // which is the guard on the minted leaves — a Bindingless address alone buys no action.
+    expect(betaStatus()).toMatchObject({ presence: 'unavailable' })
+    expect(betaStatus().diagnostic).toBeUndefined()
+    expect(betaStatus().strategy).toBeUndefined()
   })
 })

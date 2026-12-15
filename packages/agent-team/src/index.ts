@@ -1786,8 +1786,10 @@ export default class AgentTeam extends TypertRemoteService {
   }
 
   private recoveryStrategyAt(address: WorkspaceExecutionKey, status: AgentTeamClientExecutionStatus, stranded: boolean): RecoveryStrategy {
-    const binding = this.requireLedger().executionBindingOf(address.memberId, address.workspaceId)
-    if (binding === undefined || binding.state === 'suspended' || binding.state === 'retired') return undefined
+    const ledger = this.requireLedger()
+    const binding = ledger.executionBindingOf(address.memberId, address.workspaceId)
+    if (binding === undefined) return ledger.getMember(address.memberId)?.state === 'enabled' && status.diagnostic?.class === 'activation' ? 'resume' : undefined
+    if (binding.state === 'suspended' || binding.state === 'retired') return undefined
     if (binding.state === 'discarded') return 'new-session'
     if (status.diagnostic?.class === 'route-admission-paused') return 'new-session'
     if (this.openRouteAttemptOf(address) !== undefined) return 'new-session'
