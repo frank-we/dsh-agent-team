@@ -523,13 +523,13 @@ const root = resolve(dirname(fileURLToPath(import.meta.url)), '..')
 // traversal, exclusions and citation rules are unchanged.
 // 2026-12-15 (dispatch picker): the panel is placed by a layout effect, so a passive effect's focus() aims at a row
 // that is still hidden and a browser drops it; the Client row rises by the single line stating that. `scripts` records
-// the merged count, not this branch's: the branch measures one line lower because the main line's team-journey
-// scenario carries two more than the branch's base and a merge keeps both. Counting and citation rules are unchanged.
+// the merged count, not this branch's: the branch measures less because the main line's team-journey scenario
+// carries more than the branch's base, and the browser cell for the empty roster adds three. Counting unchanged.
 const COMMENT_BUDGETS = {
   'packages/agent-team/src': 6260,
   'packages/client-agent-team/src': 2021,
   'packages/tool-agent-team/src': 280,
-  'scripts': 4493,
+  'scripts': 4496,
 }
 
 const EXCLUDED_DIRECTORY = 'vendor'
