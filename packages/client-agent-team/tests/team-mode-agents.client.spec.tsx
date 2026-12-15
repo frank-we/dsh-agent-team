@@ -1602,6 +1602,49 @@ describe('Team create dialog route pre-check', () => {
     await b.runtime.dispose()
   })
 
+  it('never takes the reason this address needs from the row aggregate that names another one', async () => {
+    const b = await runtimeWithTeam({ initialProjects: true })
+    // The row's single diagnostic folds every address into one word, which is why the view refuses to borrow it. A
+    // fallback that reads it here would put another Workspace's failure in this row's block, so this cell holds the
+    // refusal: the address is live, the aggregate is not its reason, and no block opens on that word.
+    const row = b.status('member:orphan', 'w1', 'orphan', 'available', { class: 'preset-composition', detail: 'preset missing elsewhere' })
+    const elsewhere = {
+      ...row,
+      workspaceIds: ['w1', 'w2'],
+      execution: { workspaceId: 'w1', started: true, availability: 'active' as const, presence: 'available' as const },
+    } as never
+    b.members.mockImplementation(async () => ({ ok: true, value: [elsewhere] }))
+    b.publishWorkspaceUpdate()
+    fireEvent.click(b.view.getByRole('button', { name: '团队' }))
+    await b.view.findByText('orphan')
+    expect(b.view.container.querySelector('[data-execution-recovery]'), 'another address failure opens no block here').toBeNull()
+    await b.runtime.dispose()
+  })
+
+  it('opens the block for an orphaned preset even while the projection still calls this address live', async () => {
+    const b = await runtimeWithTeam({ initialProjects: true })
+    // The same failure named by this address projection while the row still reads live: no error presence, no
+    // discarded binding, nothing else the older gate tested for. Whether the block opens may not depend on how healthy
+    // the address looks when the reason is already on screen — one line owns the reason, the other owns showing it.
+    const row = b.status('member:orphan', 'w1', 'orphan', 'available')
+    const orphan = {
+      ...row,
+      execution: {
+        workspaceId: 'w1', started: true, availability: 'active' as const, presence: 'available' as const,
+        diagnostic: { class: 'preset-composition' as const, detail: 'preset missing' },
+      },
+    } as never
+    b.members.mockImplementation(async () => ({ ok: true, value: [orphan] }))
+    b.publishWorkspaceUpdate()
+    fireEvent.click(b.view.getByRole('button', { name: '团队' }))
+    await b.view.findByText('orphan')
+    const block = blockOf(b.view, 'member:orphan')
+    expect(block.textContent).toContain(zh.blockerPreset)
+    // Negative control, same screen: the healthy row beside it opens no block at all, so this gate is not "any reason".
+    expect(recoveryMembers(b.view)).toStrictEqual(['member:orphan'])
+    await b.runtime.dispose()
+  })
+
   it('gives every failing address one entry, and never two: the reset where a pause is owed, the retry everywhere else', async () => {
     const b = await runtimeWithTeam({ initialProjects: true })
     const cases = [
