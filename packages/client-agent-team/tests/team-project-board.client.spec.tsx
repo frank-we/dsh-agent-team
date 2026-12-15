@@ -391,6 +391,32 @@ describe('the Project board wears the same Task commands as the Task board', () 
     expect(b.view.queryByRole('heading', { name: /Task #1/ })).toBeNull()
     await b.runtime.dispose()
   })
+
+  it('names the Member the receipt left without a marker on this mount, where the Human confirmed', async () => {
+    const b = await runtimeWithTeam({ mode: 'team', workspaceId: 'w1', initialProjects: true, seedTaskStatus: 'todo', seededMessages: [
+      { body: '派给谁', occurredAt: '2026-10-14T09:00:00.000Z' },
+    ] })
+    const panel = await openProjectBoard(b)
+    await within(panel).findByRole('button', { name: /打开 Task #1/ })
+    fireEvent.click(within(panel).getByRole('button', { name: '派发' }))
+    const picker = await within(document.body).findByRole('group', { name: '派给谁' })
+    fireEvent.click(within(picker).getByRole('button', { name: 'builder' }))
+    fireEvent.click(within(picker).getByRole('button', { name: 'worker' }))
+    // He loses the candidate state between the pick and the confirm; the frozen pick still carries him.
+    await b.archiveMember({ requestId: 'unreached-project-454', memberId: 'member:worker' })
+    // A member archive is a workspace commit: it wakes this page's roster subscription, not the scope-less one.
+    b.publishWorkspaceUpdate()
+    await waitFor(() => { expect(within(picker).queryByRole('button', { name: 'worker' })).toBeNull() })
+    b.reply.mockImplementation((async (request: { body: string }) => ({ ok: true as const, value: { kind: 'committed', receipt: {}, message: { body: request.body }, thread: { threadRef: 'thread:1', revision: 5 }, attention: [], directMarkers: [{ memberId: 'member:builder', threadRef: 'thread:1', messageRef: 'message:1' }] } })) as never)
+    fireEvent.click(within(picker).getByRole('button', { name: '确认派发' }))
+    // This mount point runs the same hook as the Task board but reads the line itself, so the sentence
+    // is asserted here on its own instead of standing on the strength of that other page's cell.
+    await waitFor(() => { expect(within(panel).getByRole('alert')).toBeTruthy() })
+    expect(within(panel).getByRole('alert').textContent).toBe('这条已经发出，但这几位没收到：worker。')
+    // Nothing was revealed: the Human reads the line where the dispatch was confirmed.
+    expect(within(panel).getByRole('button', { name: /打开 Task #1/ })).toBeTruthy()
+    await b.runtime.dispose()
+  })
 })
 
 describe('the same state filter holds on the Project board mount', () => {

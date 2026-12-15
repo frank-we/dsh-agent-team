@@ -389,7 +389,7 @@ export function TeamProjectPage({ workspaceId, projectRef, humanName, humanAvata
     </div>
 
     {tab === 'board' && <section ref={boardPanelRef} id={`${tabIdPrefix}-board-panel`} role="tabpanel" aria-labelledby={`${tabIdPrefix}-board`} className={projectCss.board}>
-      {(loadError ?? boardActions.error) !== undefined && <p className={css.error} role="alert">{loadError ?? boardActions.error}</p>}
+      {(loadError ?? boardActions.error ?? boardActions.unreached) !== undefined && <p className={css.error} role="alert">{loadError ?? boardActions.error ?? boardActions.unreached}</p>}
       {loadError === undefined && taskBoard === undefined && <div className={css.emptySurface}><p className={css.loadingState}><span className={css.loadingMark} aria-hidden="true" />{t('boardLoading')}</p></div>}
       {loadError === undefined && taskBoard !== undefined && boardColumns.every(column => column.items.length === 0) && <div className={css.emptySurface}><p className={css.emptyState}>{t('boardEmpty')}</p></div>}
       {boardColumns.some(column => column.items.length > 0) && <div className={projectCss.boardColumns}>
