@@ -193,6 +193,14 @@ describe('every visible control belongs to one of the six classes, and no file g
     expect(callers).toStrictEqual([...ICON_BUTTON_CALLERS])
   })
 
+  it('offers one recovery action: no discard entry survives in the client source', () => {
+    const hits = walk(clientRoot)
+      .filter(path => /\.(ts|tsx)$/.test(path))
+      .filter(path => /discardExecution|executionDiscard/.test(readFileSync(path, 'utf8')))
+      .map(path => path.slice(clientRoot.length + 1))
+    expect(hits).toStrictEqual([])
+  })
+
   it('renders an icon button as the shared button, carrying its own accessible name', () => {
     const markup = renderToStaticMarkup(IconButton({ label: '展开 notes', icon: null, className: 'layoutOnly' }))
     expect(markup.startsWith('<button')).toBe(true)
