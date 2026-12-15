@@ -631,6 +631,25 @@ describe('the dispatch menu lists only Members a Message can still reach', () =>
     expect(offered).toStrictEqual(reachable)
     expect(reachable).not.toContain('worker')
   })
+  it('takes the keyboard itself when no Member can still be addressed', async () => {
+    const b = await runtimeWithTeam(boardSeed)
+    const base = b.members.getMockImplementation()!
+    b.members.mockImplementation((async (request: { workspaceId?: string }) => {
+      const result = await base(request)
+      if (!result.ok) return result
+      return { ok: true as const, value: result.value.map(status => ({ ...status, member: { ...status.member, state: 'archived' as const }, availability: 'archived' as const })) }
+    }) as never)
+    const picker = await openPicker(b)
+    // Filtering inactive and archived Members makes zero rows reachable, and the only button left is a
+    // disabled confirm. A browser refuses focus() on a disabled control, so without the fallback the panel
+    // never takes the keyboard and Tab walks the card behind the layer; jsdom focuses the disabled button,
+    // so the assertion that matters is who holds focus, not whether the disabled row was asked.
+    expect(rowsOf(picker)).toStrictEqual(['确认派发'])
+    expect([...picker.querySelectorAll('button')].every(row => row.disabled)).toBe(true)
+    expect(picker.getAttribute('tabindex')).toBe('-1')
+    expect(picker.getAttribute('aria-label')).toBe('派给谁')
+    expect(document.activeElement).toBe(picker)
+  })
 
   it('still writes the archived accountable handle, because filtering the menu is not filtering names', async () => {
     const b = await runtimeWithTeam(boardSeed)

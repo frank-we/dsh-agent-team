@@ -203,7 +203,10 @@ export function BoardCardActions({ item, actions, t }: {
   // Focus only once the panel is placed: a browser drops `focus()` aimed at a hidden element, and never retries.
   const placed = open && position !== null
   useLayoutEffect(() => {
-    if (placed) panelRef.current?.querySelector('button')?.focus({ preventScroll: true })
+    if (!placed) return
+    const panel = panelRef.current
+    const target = panel?.querySelector<HTMLButtonElement>('button:not(:disabled)') ?? panel
+    target?.focus({ preventScroll: true })
   }, [placed])
   useEffect(() => {
     if (!open) return
@@ -214,7 +217,7 @@ export function BoardCardActions({ item, actions, t }: {
   return <div ref={rootRef} className={projectCss.boardCardActions}>
     <button ref={triggerRef} type="button" className={projectCss.boardCardAction} aria-expanded={open} disabled={busy} onClick={() => { if (open) close(); else actions.openPicker(item) }}>{t('boardDispatch')}</button>
     {open && createPortal(
-      <MenuSurface ref={panelRef} compact role="group" aria-label={t('boardDispatchPick')} data-board-dispatch-picker=""
+      <MenuSurface ref={panelRef} compact role="group" tabIndex={-1} aria-label={t('boardDispatchPick')} data-board-dispatch-picker=""
         className={projectCss.boardDispatchPanel} style={position ?? UNPLACED} onClick={event => { event.stopPropagation() }}>
         {actions.rosterOf(item).map(member => <Button key={member.memberId} type="button" variant="ghost" size="sm" className={projectCss.boardDispatchChoice} aria-pressed={picked.has(member.handle)} disabled={busy} onClick={() => { actions.toggleMember(item, member.handle) }}>{member.handle.replace(/^@/, '')}</Button>)}
         {picked.size === 0 && <p className={projectCss.boardDispatchHint}>{t('boardDispatchEmpty')}</p>}
