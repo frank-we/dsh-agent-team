@@ -1149,11 +1149,13 @@ it('drives the complete opt-in Agent Team journey in real Web', async () => {
   await settleLayout(page)
   // Four columns cannot fit 390px, so the board scrolls sideways and keeps cards
   // readable; squeezing would break titles to one character per line while still
-  // passing an overflow check.
+  // passing an overflow check. The card is the element that carries the task ref:
+  // the action row beside it is two characters wide on purpose and answers for
+  // itself, not for a card's readability.
   const narrowBoard = await page.evaluate(() => {
     const round = (value: number) => Math.round(value)
     const track = document.querySelector('[role="tabpanel"] > div')
-    const cards = [...document.querySelectorAll('[role="tabpanel"] button')].map(node => node.getBoundingClientRect())
+    const cards = [...document.querySelectorAll('[role="tabpanel"] [data-team-task-ref]')].map(node => node.getBoundingClientRect())
     return {
       cardWidths: cards.map(box => round(box.width)),
       track: track === null ? null : {
