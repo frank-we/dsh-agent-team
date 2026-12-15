@@ -371,13 +371,21 @@ export interface AgentTeamRouteRequestAssociatedOperation extends AgentTeamOpera
   }
 }
 
+export type AgentTeamRouteAdmissionPauseStage =
+  | 'capacity-unknown'
+  | 'summary-failed'
+  | 'commit-unknown'
+  | 'normal-capacity'
+  | 'target-changed'
+  | 'retired'
+
 /** One admission failure paused the Member's new normal, with its structured diagnostic. */
 export interface AgentTeamRouteAdmissionPausedOperation extends AgentTeamOperationBase {
   readonly kind: 'team/route-admission-paused'
   readonly data: {
     readonly attempt: AgentTeamRouteAttempt
     /** Structured stage the failure landed in; never a raw error string alone. */
-    readonly stage: 'capacity-unknown' | 'summary-failed' | 'commit-unknown' | 'normal-capacity' | 'target-changed' | 'retired'
+    readonly stage: AgentTeamRouteAdmissionPauseStage
     readonly detail: string
     /** Whether the paused attempt's request was dispatched; absent means unknown, which never releases. */
     readonly dispatched?: boolean

@@ -12,7 +12,7 @@ import type { WorkspaceExecutionKey } from './workspace-execution-owners.ts'
 import { derivePausedFact, deriveUnresolvedMigration, pauseSuperseded } from './member-route-admission.ts'
 import type { MemberRouteAdmissionState, MemberRouteAttemptView } from './member-route-admission.ts'
 import type {
-  AgentTeamMemberId, AgentTeamMemberModelIntent, AgentTeamMemberModelTargetResult, AgentTeamTargetVersion,
+  AgentTeamMemberId, AgentTeamMemberModelIntent, AgentTeamMemberModelTargetResult, AgentTeamMemberRoutePauseStage, AgentTeamTargetVersion,
 } from './types.ts'
 
 /** The refs one execution owns. A selection's `current` setter stays live; nothing here may be replaced by a caller. */
@@ -141,7 +141,10 @@ function deriveApplication(
     ? coldPause(facts.attempts, facts.targetVersion, facts.targetAcceptedSequence)
     : admission.paused()
   if (paused !== undefined) {
-    return Object.freeze({ kind: 'paused', code: 'preparation-failed', detail: paused.detail, effectState: paused.effectState })
+    return Object.freeze({
+      kind: 'paused', code: 'preparation-failed',
+      detail: paused.detail, effectState: paused.effectState, stage: routePauseStage(paused.stage),
+    })
   }
   if (admission?.preparing() === true) return Object.freeze({ kind: 'preparing' })
   if (facts.currentSessionId !== undefined) {
@@ -149,6 +152,7 @@ function deriveApplication(
     if (unresolved !== undefined) {
       return Object.freeze({
         kind: 'paused', code: 'commit-uncertain', effectState: 'unknown',
+        stage: 'ROUTE_ADMISSION_PAUSED',
         detail: `the route admission '${unresolved.attempt.attemptId}' was prepared and never closed; its commit outcome cannot be proven, so the Session stays stopped for explicit recovery`,
       })
     }
@@ -163,14 +167,29 @@ function deriveApplication(
     : Object.freeze({ kind: 'pending' })
 }
 
+/** The stage a paused application reports: the fold holds a raw string, so a value outside the closed set — or a missing one — reads as the fallback, never a guess from `detail`. */
+function routePauseStage(stage: string | undefined): AgentTeamMemberRoutePauseStage {
+  switch (stage) {
+    case 'capacity-unknown':
+    case 'summary-failed':
+    case 'commit-unknown':
+    case 'normal-capacity':
+    case 'target-changed':
+    case 'retired':
+      return stage
+    default:
+      return 'ROUTE_ADMISSION_PAUSED'
+  }
+}
+
 /** The pause a reader without a live gate reports; `unverified` claims nothing about the request. */
 function coldPause(
   attempts: readonly MemberRouteAttemptView[],
   targetVersion: number,
   targetAcceptedSequence: number | undefined,
-): { readonly detail: string; readonly effectState: 'unverified' | 'none' } | undefined {
+): { readonly detail: string; readonly effectState: 'unverified' | 'none'; readonly stage?: string | undefined } | undefined {
   const fact = derivePausedFact(attempts)
   if (fact === undefined) return undefined
   if (pauseSuperseded(fact, targetVersion, targetAcceptedSequence, false)) return undefined
-  return { detail: fact.detail, effectState: fact.dispatched === false ? 'none' : 'unverified' }
+  return { detail: fact.detail, effectState: fact.dispatched === false ? 'none' : 'unverified', ...(fact.stage === undefined ? {} : { stage: fact.stage }) }
 }

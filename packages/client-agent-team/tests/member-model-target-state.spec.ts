@@ -92,7 +92,7 @@ describe('applicationLocaleKey', () => {
   })
 
   it('answers the conservative verdict when the field or the code is one this build does not know', () => {
-    expect(applicationLocaleKey({ kind: 'paused', code: 'commit-uncertain', detail: 'quota' })).toBe('targetAppPausedUncertain')
+    expect(applicationLocaleKey({ kind: 'paused', code: 'commit-uncertain', detail: 'quota', stage: 'ROUTE_ADMISSION_PAUSED' })).toBe('targetAppPausedUncertain')
     expect(applicationLocaleKey({ kind: 'paused', code: 'widened-later', effectState: 'none' } as never)).toBe('targetAppPausedUncertain')
   })
 
