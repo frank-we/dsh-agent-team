@@ -69,7 +69,7 @@ async function openEditor(b: Bench): Promise<HTMLElement> {
   await b.view.findByText('builder')
   fireEvent.click(b.view.getByRole('button', { name: 'builder 的操作' }))
   fireEvent.click(await within(document.body).findByRole('menuitem', { name: '编辑 Agent' }))
-  return await b.view.findByRole('dialog', { name: '成员详情' }) as HTMLElement
+  return await b.view.findByRole('dialog', { name: /成员详情/ }) as HTMLElement
 }
 
 const toolRegion = (dialog: HTMLElement): HTMLElement => dialog.querySelector('[data-team-tool-selection]') as HTMLElement
@@ -160,7 +160,7 @@ describe('edit-Agent unified tool area', () => {
     expect(JSON.stringify(request.intent)).not.toContain('shell')
     expect(Object.keys(request).sort()).toEqual(['expectedSelectionVersion', 'intent', 'memberId', 'requestId'])
     expect(b.updateMember).not.toHaveBeenCalled()
-    expect(b.view.getByRole('dialog', { name: '成员详情' })).toBeTruthy()
+    expect(b.view.getByRole('dialog', { name: /成员详情/ })).toBeTruthy()
     await waitFor(() => { expect(toolRegion(dialog).textContent).toContain('工具选择已保存') })
     await waitFor(() => { expect(toolRegion(dialog).textContent).toContain('已保存 2 项工具授权') })
     await b.runtime.dispose()

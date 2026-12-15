@@ -966,13 +966,6 @@
   padding-right: 8px;
   border-right: 1px solid var(--dsw-alias-border-l2, transparent);
 }
-.memoryPaneLabel {
-  color: var(--dsw-alias-label-tertiary);
-  flex: none;
-  font-size: 11px;
-  line-height: 16px;
-  margin: 0 0 4px;
-}
 .memoryCount {
   color: var(--dsw-alias-label-tertiary);
   flex: none;

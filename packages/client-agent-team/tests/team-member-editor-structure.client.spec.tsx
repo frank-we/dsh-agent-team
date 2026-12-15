@@ -43,19 +43,22 @@ describe('three entrances, one face each', () => {
     fireEvent.keyDown(document.body, { key: 'Escape' })
 
     const editor = await openMenuEntry(b, zh.editAgent)
-    expect(editor.getAttribute('aria-label') ?? editor.textContent).toContain(zh.memberDetailTitle)
+    // The handle rides the title row of all three dialogs, so the row costs one line instead of two.
+    expect(editor.getAttribute('aria-label')).toBe(`${zh.memberDetailTitle} · @builder`)
     expect(editor.querySelector('[data-member-memory]')).toBeNull()
     expect(editor.querySelector('[data-team-member-management]')).toBeNull()
     fireEvent.click(within(editor).getByRole('button', { name: zh.close }))
     await waitFor(() => { expect(b.view.queryByRole('dialog')).toBeNull() })
 
     const memory = await openMenuEntry(b, zh.memberMemorySection)
+    expect(memory.getAttribute('aria-label')).toBe(`${zh.memberMemorySection} · @builder`)
     expect(memory.querySelector('[data-member-memory]')).not.toBeNull()
     expect(memory.querySelector('form')).toBeNull()
     fireEvent.click(within(memory).getByRole('button', { name: zh.close }))
     await waitFor(() => { expect(b.view.queryByRole('dialog')).toBeNull() })
 
     const grants = await openMenuEntry(b, zh.managementTitle)
+    expect(grants.getAttribute('aria-label')).toBe(`${zh.managementTitle} · @builder`)
     expect(grants.querySelector('[data-team-member-management]')).not.toBeNull()
     expect(grants.querySelector('[data-member-memory]')).toBeNull()
   })

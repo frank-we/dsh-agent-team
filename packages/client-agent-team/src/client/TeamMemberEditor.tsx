@@ -390,8 +390,7 @@ export function AgentEditorDialog({ status, workspaceId, workspaceNameOf, update
     <Modal
       open
       onClose={onClose}
-      title={t('memberDetailTitle')}
-      description={`@${status.member.handle}`}
+      title={`${t('memberDetailTitle')} · @${status.member.handle}`}
       closeLabel={t('close')}
       className={createCss.editorDialog!}
       contentClassName={createCss.dialogContent!}

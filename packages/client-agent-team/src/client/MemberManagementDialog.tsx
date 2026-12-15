@@ -21,7 +21,7 @@ export function MemberManagementDialog({ status, members, workspaceId, managemen
     memberId: status.member.memberId, workspaceId, managementGrants, grantMemberManagement,
     revokeMemberManagement, subscribeChanges, onCommitted,
   })
-  return <Modal open onClose={onClose} title={t('managementTitle')} description={`@${status.member.handle}`} closeLabel={t('close')}>
+  return <Modal open onClose={onClose} title={`${t('managementTitle')} · @${status.member.handle}`} closeLabel={t('close')}>
     <ManagementField status={status} members={members} projection={management.projection}
       feedback={management.feedback} busy={management.busy} grant={management.grant} revoke={management.revoke}
       retry={management.retry} t={t} />
