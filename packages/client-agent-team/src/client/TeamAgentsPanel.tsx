@@ -918,7 +918,7 @@ function AgentRow({ workspaceId, leaveWorkspace, status, current, refreshedRoste
           {t(resetSentenceOf(view.lastReset), { count: view.lastReset.droppedInputCount })}
         </p>
       )}
-      {sessionNotice !== undefined && (
+      {sessionNotice !== undefined && !resetOffered && (
         <p className={css.editHint} role="status" data-session-notice {...(sessionNotice.tip === undefined ? {} : { title: sessionNotice.tip })}>
           {sessionNotice.text}
         </p>

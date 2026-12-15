@@ -1224,14 +1224,21 @@ describe('Team create dialog route pre-check', () => {
   it('answers a switch with nothing left to save in one calm sentence, and keeps the mechanism words in its tips', async () => {
     const b = await runtimeWithTeam({ initialProjects: true })
     const base = b.status('member:discarded', 'w1', 'discarded', 'unavailable')
-    b.members.mockImplementation(async () => ({ ok: true, value: [{
+    const discardedRow = {
       ...base,
       execution: { ...base.execution, availability: 'discarded' as const, presence: 'unavailable' as const, strategy: 'new-session' as const },
-    } as never] }))
+    }
+    // The screen was stale: another click already switched this address, and the refresh that follows the click is
+    // what retires the entry — so the sentence stands alone rather than beside a button that can no longer act.
+    const healthy = b.status('member:discarded', 'w1', 'discarded', 'available')
+    // The roster answers with the entry until the click happened, then with the healthy row the refresh installs.
+    b.members.mockImplementation(async () => ({
+      ok: true,
+      value: [b.abandonMemberSession.mock.calls.length === 0 ? discardedRow : healthy] as never,
+    }))
     b.publishWorkspaceUpdate()
     fireEvent.click(b.view.getByRole('button', { name: '团队' }))
     await b.view.findByText('discarded')
-    // The screen was stale: another click already switched this address, so the ledger has nothing to save here.
     b.abandonMemberSession.mockResolvedValueOnce({ ok: true, value: { kind: 'rejected', reason: 'binding-unavailable' } } as never)
     fireEvent.click(within(actionsOf(b.view.container.querySelector('[data-execution-recovery]') as HTMLElement)).getAllByRole('button')[0]!)
     const notice = await b.view.findByText('这次没能启动新会话，你待处理的输入还在。')
@@ -1239,11 +1246,27 @@ describe('Team create dialog route pre-check', () => {
     // The reason token is mechanism text: it belongs in the tips, never on the row.
     expect(notice.getAttribute('title')).toBe('binding-unavailable')
     expect(b.view.queryByRole('alert')).toBeNull()
-    // The one reason that is not a failure at all: nothing is owed, so the row says so without a mechanism word.
+    expect(b.view.container.querySelector('[data-execution-recovery]'), 'the refresh retired the entry the click could not act on').toBeNull()
+    await b.runtime.dispose()
+  })
+
+  it('never puts the calm answer beside an entry the user can still click', async () => {
+    const b = await runtimeWithTeam({ initialProjects: true })
+    const base = b.status('member:discarded', 'w1', 'discarded', 'unavailable')
+    b.members.mockImplementation(async () => ({ ok: true, value: [{
+      ...base,
+      execution: { ...base.execution, availability: 'discarded' as const, presence: 'unavailable' as const, strategy: 'new-session' as const },
+    } as never] }))
+    b.publishWorkspaceUpdate()
+    fireEvent.click(b.view.getByRole('button', { name: '团队' }))
+    await b.view.findByText('discarded')
+    // The read keeps naming a recovery this Host has nothing to save for: the entry is still on screen, so saying
+    // "there is nothing left to save" would contradict the very button the user is looking at.
     b.abandonMemberSession.mockResolvedValueOnce({ ok: true, value: { kind: 'rejected', reason: 'no-open-attempt' } } as never)
     fireEvent.click(within(actionsOf(b.view.container.querySelector('[data-execution-recovery]') as HTMLElement)).getAllByRole('button')[0]!)
-    expect(await b.view.findByText('这个地址已经没有要救的执行了，刷新就能看到现在的状态。')).toBeTruthy()
-    expect(b.view.queryByRole('alert')).toBeNull()
+    await waitFor(() => { expect(b.abandonMemberSession).toHaveBeenCalledTimes(1) })
+    expect(b.view.container.querySelector('[data-session-notice]')).toBeNull()
+    expect(within(actionsOf(b.view.container.querySelector('[data-execution-recovery]') as HTMLElement)).getAllByRole('button')).toHaveLength(1)
     await b.runtime.dispose()
   })
 
