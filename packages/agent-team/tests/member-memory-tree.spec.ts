@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { mkdir, mkdtemp, readFile, symlink, writeFile } from 'node:fs/promises'
+import { chmod, mkdir, mkdtemp, readFile, symlink, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { readMemberMemoryTree } from '../src/member-memory-tree.ts'
@@ -93,10 +93,11 @@ describe('memberMemory tree: the three published categories, relative paths, lin
     }
   })
 
-  it('answers nothing for a root that does not exist', async () => {
+  it('answers nothing for a root that does not exist, and says so instead of claiming an empty memory', async () => {
     const tree = await readMemberMemoryTree(join(tmpdir(), 'team-memory-tree-missing-root'))
     expect(tree.entries).toEqual([])
     expect(tree.truncated).toBe(false)
+    expect(tree.unreadable).toEqual([{ path: '.', kind: 'dir', reason: 'not-found', code: 'ENOENT' }])
   })
 
   it('imports only the listing effects: it may ask what is there, never what it says', async () => {
@@ -121,5 +122,59 @@ describe('memberMemory tree: the three published categories, relative paths, lin
       }
     }
     expect([...new Set(names)].sort(), 'the named imports are exactly the three listing effects').toEqual(['lstat', 'readdir', 'readlink'])
+  })
+
+  it('lists a directory it cannot enter instead of publishing it as empty', async () => {
+    const { root } = await fixture()
+    await chmod(join(root, 'notes'), 0o000)
+    try {
+      const tree = await readMemberMemoryTree(root)
+      const notes = tree.entries.find(entry => entry.name === 'notes')
+      expect(notes).toMatchObject({ kind: 'dir', children: [] })
+      expect(tree.unreadable).toEqual([{ path: 'notes', kind: 'dir', reason: 'permission', code: 'EACCES' }])
+    } finally {
+      await chmod(join(root, 'notes'), 0o755)
+    }
+  })
+
+  it('records every top-level name a root can list but never stat, and keeps them out of the tree', async () => {
+    const { root } = await fixture()
+    await chmod(root, 0o444)
+    try {
+      const tree = await readMemberMemoryTree(root)
+      expect(tree.entries).toEqual([])
+      expect(tree.unreadable).toEqual([
+        { path: 'memory.md', kind: 'file', reason: 'permission', code: 'EACCES' },
+        { path: 'notes', kind: 'dir', reason: 'permission', code: 'EACCES' },
+        { path: 'skills', kind: 'dir', reason: 'permission', code: 'EACCES' },
+      ])
+    } finally {
+      await chmod(root, 0o755)
+    }
+  })
+
+  it('answers the same empty listing for an empty memory and a different one for an unreadable one', async () => {
+    const { root } = await fixture()
+    const empty = await mkdtemp(join(tmpdir(), 'team-memory-empty-'))
+    const readOnly = await mkdtemp(join(tmpdir(), 'team-memory-readonly-'))
+    await mkdir(join(readOnly, 'notes'))
+    await chmod(readOnly, 0o444)
+    try {
+      const emptyTree = await readMemberMemoryTree(empty)
+      const unreadableTree = await readMemberMemoryTree(readOnly)
+      expect(emptyTree.unreadable).toEqual([])
+      expect(emptyTree.entries).toEqual([])
+      expect(unreadableTree.unreadable).not.toEqual([])
+      expect(JSON.stringify(unreadableTree)).not.toBe(JSON.stringify(emptyTree))
+    } finally {
+      await chmod(readOnly, 0o755)
+    }
+  })
+
+  it('does not invent a read failure for a brand new member whose memory was never written', async () => {
+    const fresh = await mkdtemp(join(tmpdir(), 'team-memory-fresh-'))
+    const tree = await readMemberMemoryTree(fresh)
+    expect(tree.entries).toEqual([])
+    expect(tree.unreadable).toEqual([])
   })
 })

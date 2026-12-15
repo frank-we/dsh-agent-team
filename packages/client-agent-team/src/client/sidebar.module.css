@@ -966,6 +966,9 @@
   padding-right: 8px;
   border-right: 1px solid var(--dsw-alias-border-l2, transparent);
 }
+.memoryUnreadable {
+  color: var(--dsw-alias-state-error-primary);
+}
 .memoryCount {
   color: var(--dsw-alias-label-tertiary);
   flex: none;
