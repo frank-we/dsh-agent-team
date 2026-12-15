@@ -65,7 +65,8 @@ async function seed() {
   await ledger.promoteThread({ requestId: requestId('promote'), actor: actor as never, workspaceId: alpha,
     threadRef: thread.threadRef, baseRevision: thread.revision,
     goal: 'the decision is recorded', gates: ['the Thread names the decision'] })
-  return { table, ledger }
+  const startedValue = started.value as unknown as { task: { taskRef: never }; thread: { revision: number } }
+  return { table, ledger, actor, taskRef: startedValue.task.taskRef, revision: startedValue.thread.revision }
 }
 
 const whiteboardKinds = new Set(['team/thread-started', 'team/thread-promoted'])
@@ -88,6 +89,58 @@ const boot = async (table: Table): Promise<AgentTeamLedger> => {
   const ledger = new AgentTeamLedger(table, { rulesVersion: 2 })
   await ledger.initialize()
   return ledger
+}
+
+const stripVersion = ({ version: _absent, ...rest }: Record<string, unknown>): Record<string, unknown> => rest
+
+const defineOps = (table: Table): readonly AgentTeamOperation[] => [...table.entries()]
+  .map(([, operation]) => operation)
+  .filter(operation => operation.kind === 'team/task-whiteboard-changed')
+
+const taskStartInstantOf = (table: Table): string => {
+  const operation = [...table.entries()].map(([, stored]) => stored)
+    .find(stored => stored.kind === 'team/thread-started' && 'whiteboard' in (stored.data as object))
+  if (operation === undefined) throw new Error('the seeded Task carries no whiteboard record')
+  return operation.occurredAt
+}
+
+const UNCHANGED = { kind: 'define' as const, goal: 'Ship the importer', gates: ['it imports', 'a reviewer signed'] }
+
+type LegacyDefine = {
+  readonly command: { readonly kind: string; readonly goal: string; readonly gates: readonly string[] }
+  readonly whiteboard: { readonly goal: { readonly text: string; readonly author: string; readonly at: string } }
+}
+
+/** What an earlier release stored for a define: the whole board rebuilt from that record's own command, and no activity line. */
+function legacyDefineData(operation: AgentTeamOperation, command?: LegacyDefine['command']): Record<string, unknown> {
+  const { activity: _activity, ...rest } = operation.data as unknown as LegacyDefine & { readonly activity?: unknown }
+  const written = command ?? rest.command
+  return { ...rest, command: written, whiteboard: {
+    goal: { text: written.goal.trim(), author: rest.whiteboard.goal.author, at: operation.occurredAt },
+    gates: written.gates.map((label, index) => ({ gateId: `gate-${index + 1}`, label: label.trim() })),
+  } }
+}
+
+async function rewriteDefines(table: Table, edit: (operation: AgentTeamOperation) => Record<string, unknown>): Promise<void> {
+  const stored = defineOps(table)
+  expect(stored.length, 'the define must have been recorded').toBe(1)
+  for (const operation of stored) {
+    await table.delete(operation.operationId)
+    await table.put(operation.operationId, { ...operation, data: edit(operation) } as never)
+  }
+}
+
+/** The seed plus one define written by today's release, an instant after creation. */
+async function seedWithDefine() {
+  const team = await seed()
+  await new Promise(resolve => setTimeout(resolve, 25))
+  const written = (await team.ledger.writeTaskWhiteboard({ requestId: requestId('define'), actor: team.actor as never,
+    workspaceId: alpha, taskRef: team.taskRef, baseRevision: team.revision,
+    write: { kind: 'define', goal: 'Ship the importer faster', gates: ['it imports', 'a reviewer signed'] } })).value
+  if (written.kind !== 'committed') throw new Error(`the define did not commit: ${written.kind}`)
+  // Same-millisecond writes would make the re-save shape unfalsifiable, so the fixture proves its own precondition.
+  expect(written.whiteboard.goal?.at, 'the two writes must sit at different instants').not.toBe(taskStartInstantOf(team.table))
+  return team
 }
 
 describe('a whiteboard recorded before versions existed', () => {
@@ -116,6 +169,67 @@ describe('a whiteboard recorded before versions existed', () => {
     const wrongVersion = await seed()
     await rewriteWhiteboards(wrongVersion.table, board => ({ ...board, version: 7 }))
     await expect(boot(wrongVersion.table)).rejects.toThrow(/invalid Task whiteboard/)
+  })
+
+  it('replays a define an older writer saved even when the definition did not change', async () => {
+    const team = await seedWithDefine()
+    await rewriteWhiteboards(team.table, stripVersion)
+    // The era rewrote the whole board for a re-save, so its bytes carry this record's own instant.
+    await rewriteDefines(team.table, operation => legacyDefineData(operation, UNCHANGED))
+    const before = defineOps(team.table)
+    expect(JSON.stringify(before), 'the record must read as that era left it').not.toContain('"version"')
+    const cold = await boot(team.table)
+    expect(() => cold.validate()).not.toThrow()
+    expect(defineOps(team.table), 'the reader aligns nothing back').toEqual(before)
+  })
+
+  it('replays a redefinition an older writer recorded, with no version and no re-check stamp', async () => {
+    const team = await seedWithDefine()
+    await rewriteWhiteboards(team.table, stripVersion)
+    await rewriteDefines(team.table, operation => legacyDefineData(operation))
+    const cold = await boot(team.table)
+    expect(() => cold.validate()).not.toThrow()
+  })
+
+  it('replays a re-save today writes onto a board an older writer left, after the upgrade', async () => {
+    const team = await seed()
+    // The upgrade: one cold read of an older release's bytes by today's Host.
+    await rewriteWhiteboards(team.table, stripVersion)
+    const upgraded = await boot(team.table)
+    expect(() => upgraded.validate()).not.toThrow()
+    // Both instants must differ, or the era candidate would coincide with the prior bytes and this cell would prove nothing.
+    await new Promise(resolve => setTimeout(resolve, 25))
+    // A no-op define hands the board back as it stands, so today's writer records version-less bytes of its own.
+    const resaved = (await upgraded.writeTaskWhiteboard({ requestId: requestId('resave'), actor: team.actor as never,
+      workspaceId: alpha, taskRef: team.taskRef, baseRevision: team.revision, write: UNCHANGED })).value
+    if (resaved.kind !== 'committed') throw new Error(`the re-save did not commit: ${resaved.kind}`)
+    expect((resaved.whiteboard as { version?: number }).version, "today's writer hands the old bytes back").toBeUndefined()
+    expect(defineOps(team.table).length, 'the re-save must have been recorded').toBe(1)
+    // The next start must read what today's writer just wrote: a missing version is not proof of the old writer.
+    const cold = await boot(team.table)
+    expect(() => cold.validate()).not.toThrow()
+  })
+
+  it('still refuses a legacy-looking define whose board says what the record did not', async () => {
+    const team = await seedWithDefine()
+    await rewriteWhiteboards(team.table, stripVersion)
+    // The era is aligned, the bytes are not waved through: a board whose goal is not this record's goal stays wrong.
+    await rewriteDefines(team.table, operation => {
+      const data = legacyDefineData(operation) as { whiteboard: { goal: Record<string, unknown> } }
+      return { ...data, whiteboard: { ...data.whiteboard, goal: { ...data.whiteboard.goal, text: 'a promise nobody wrote' } } }
+    })
+    await expect(boot(team.table)).rejects.toThrow(/invalid Task whiteboard projection/)
+  })
+
+  it('keeps the board and the activity a current writer records, byte for byte', async () => {
+    const team = await seedWithDefine()
+    const stored = defineOps(team.table)
+    expect(stored).toHaveLength(1)
+    expect((stored[0]!.data as unknown as { whiteboard: { version?: number } }).whiteboard.version, 'a current writer stamps the version').toBe(2)
+    expect((stored[0]!.data as unknown as { activity?: object }).activity, 'and the line that names it').toBeDefined()
+    const cold = await boot(team.table)
+    expect(() => cold.validate()).not.toThrow()
+    expect(defineOps(team.table)).toEqual(stored)
   })
 
   it('keeps the version a current writer records, byte for byte', async () => {
