@@ -155,16 +155,18 @@ describe('every visible control belongs to one of the six classes, and no file g
     const failures: string[] = []
     for (const file of walk(clientRoot).filter(path => path.endsWith('.css'))) {
       const relative = file.slice(clientRoot.length + 1)
-      const lines = readFileSync(file, 'utf8').split('\n').filter(line => /border-radius(?!\w-)/.test(line))
+      const lines = readFileSync(file, 'utf8').split('\n')
+        .map((line, index) => ({ line, number: index + 1 }))
+        .filter(entry => /border-radius(?!\w-)/.test(entry.line))
       const budget = RADIUS_BUDGETS[relative] ?? 0
       if (lines.length > budget) failures.push(MESSAGE + relative + ' carries ' + lines.length + ' radius lines, over its recorded ' + budget)
       // Literal corners are frozen one value at a time, so a new 6px cannot hide behind an old one.
       const seen: Record<string, number> = {}
-      for (const [index, line] of lines.entries()) {
-        const value = line.split('border-radius:')[1]!.split(';')[0]!.trim()
+      for (const entry of lines) {
+        const value = entry.line.split('border-radius:')[1]!.split(';')[0]!.trim()
         if (value.startsWith('var(--dsw-radius')) continue
         seen[value] = (seen[value] ?? 0) + 1
-        if (seen[value]! > (RADIUS_LITERALS[relative]?.[value] ?? 0)) failures.push(MESSAGE + relative + ':' + (index + 1) + ' radius ' + value + ' is a literal corner')
+        if (seen[value]! > (RADIUS_LITERALS[relative]?.[value] ?? 0)) failures.push(MESSAGE + relative + ':' + entry.number + ' radius ' + value + ' is a literal corner')
       }
     }
     expect(failures).toStrictEqual([])
