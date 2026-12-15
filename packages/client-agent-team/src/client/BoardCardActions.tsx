@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react'
+import { useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
 import { Button, MenuSurface, useAnchoredPosition, useDismissOnOutsidePointer } from '@deepseek-ai/dsh-client-ui-primitives'
 import type {
@@ -200,9 +200,11 @@ export function BoardCardActions({ item, actions, t }: {
     triggerRef.current?.focus({ preventScroll: true })
   }
   useDismissOnOutsidePointer(rootRef, open, dismissed => { if (!dismissed) close() }, panelRef)
-  useEffect(() => {
-    if (open) panelRef.current?.querySelector('button')?.focus({ preventScroll: true })
-  }, [open])
+  // Focus only once the panel is placed: a browser drops `focus()` aimed at a hidden element, and never retries.
+  const placed = open && position !== null
+  useLayoutEffect(() => {
+    if (placed) panelRef.current?.querySelector('button')?.focus({ preventScroll: true })
+  }, [placed])
   useEffect(() => {
     if (!open) return
     const onEscape = (event: KeyboardEvent): void => { if (event.key === 'Escape') close() }

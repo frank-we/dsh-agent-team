@@ -392,6 +392,27 @@ describe('the board card dispatches a Task to a Member', () => {
     expect(document.activeElement).toBe(row)
   })
 
+  it('takes the keyboard in the commit that places the panel, so no browser drops the focus', async () => {
+    const b = await runtimeWithTeam(seed)
+    const surface = await openTheBoard(b)
+    const trigger = within(surface).getByRole('button', { name: '派发' })
+    // The panel mounts wearing `visibility: hidden` and a layout effect places it, so the whole question is
+    // which commit the focus lands in: a browser rejects `focus()` aimed at a hidden element and never
+    // retries, while jsdom focuses it anyway — the assertion that used to sit here passed either way. Reading
+    // the panel's style when the focus event fires makes that difference observable without a timer.
+    const arrivals: string[] = []
+    const record = (event: Event): void => {
+      const row = (event.target as HTMLElement).closest('[data-board-dispatch-picker]') as HTMLElement | null
+      if (row === null) return
+      arrivals.push(`${(event.target as HTMLElement).textContent ?? ''} while ${row.style.visibility === 'hidden' ? 'unplaced' : 'placed'}`)
+    }
+    document.addEventListener('focus', record, true)
+    try { fireEvent.click(trigger) } finally { document.removeEventListener('focus', record, true) }
+    expect(within(document.body).getByRole('group', { name: '派给谁' })).toBeTruthy()
+    expect(arrivals).toEqual(['builder while placed'])
+    expect(document.activeElement).toBe(within(document.body).getByRole('button', { name: 'builder' }))
+  })
+
   it('hangs the picker off the page as a layer instead of growing the card', async () => {
     const b = await runtimeWithTeam(seed)
     const surface = await openTheBoard(b)
