@@ -2528,15 +2528,14 @@ export default class AgentTeam extends TypertRemoteService {
       // Without a live generation there is no cancel site, so the old durable queue would only sit in the
       // retired Session instead of being discarded message by message: a switch that cannot discard it cleanly is refused.
       if (!transitioned && handle === undefined && attempt.pendingMessageIds.length > 0) return rejected('pending-input-uncanceled')
-      // The binding record names the successor, but the Host effects — retiring the old generation and
-      // activating the successor — are proven only by the live state, so a retry re-enters here and
-      // completes whichever of them is missing before anything claims the address recovered.
+      // The binding record names the successor, but the Host effects — retiring the old generation
+      // before the successor can take over, then activating it — are proven only by the live state,
+      // so a retry re-enters here and completes whichever of them is missing before the address recovers.
       const previousSessionId = rebound?.previousSessionId ?? bound.currentSessionId
       let successorSessionId = rebound?.binding.currentSessionId ?? bound.currentSessionId
       if (rebound !== undefined) {
         const liveNow = this.executionHandleFor(address)
         if (liveNow === undefined || liveNow.agent.id !== successorSessionId) {
-          // The old generation still holds the address: retire it before the successor can take over.
           try {
             const oldHandle = this.executionHandleAt(address)
             if (oldHandle !== undefined && oldHandle.agent.id !== successorSessionId) await this.retireMemberGeneration(address, oldHandle, previousSessionId)
@@ -2551,9 +2550,8 @@ export default class AgentTeam extends TypertRemoteService {
         }
       }
       if (!transitioned) {
-        // The old generation's pending user input leaves here, message by message: the default cancel
-        // discards the queue with a logged splice per message, and a message this action could not
-        // discard stops the whole switch rather than letting the successor inherit abandoned work.
+        // The old generation's pending input leaves here message by message: the default cancel discards
+        // each with a logged splice, and one it cannot discard refuses the switch — no successor inherits it.
         if (handle !== undefined) {
           let cleared: boolean
           try {
