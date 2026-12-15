@@ -522,13 +522,14 @@ const root = resolve(dirname(fileURLToPath(import.meta.url)), '..')
 // is the rationale the architecture rulings required to be written down, not restatement of code. Counting,
 // traversal, exclusions and citation rules are unchanged.
 // 2026-12-15 (dispatch picker): the panel is placed by a layout effect, so a passive effect's focus() aims at a row
-// that is still hidden and a browser drops it; the Client row rises by the single line stating that, and this entry
-// raises `scripts` from 4489 to 4492. Counting, traversal, exclusions and citation rules are unchanged.
+// that is still hidden and a browser drops it; the Client row rises by the single line stating that. `scripts` records
+// the merged count, not this branch's: the branch measures one line lower because the main line's team-journey
+// scenario carries two more than the branch's base and a merge keeps both. Counting and citation rules are unchanged.
 const COMMENT_BUDGETS = {
   'packages/agent-team/src': 6260,
   'packages/client-agent-team/src': 2021,
   'packages/tool-agent-team/src': 280,
-  'scripts': 4490,
+  'scripts': 4493,
 }
 
 const EXCLUDED_DIRECTORY = 'vendor'
