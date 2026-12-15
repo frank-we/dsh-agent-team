@@ -227,4 +227,14 @@ describe('MemberMemoryTree: two panes, folders folded until asked', () => {
     await waitFor(() => { expect(view.container.textContent).toContain(zh.memberMemoryEmpty) })
     expect(view.container.querySelector('[data-memory-unreadable]')).toBeNull()
   })
+
+  it('hides the count on a folder whose subtree lost something, even on a folder it could list', async () => {
+    const deep = { ...tree, unreadable: [{ path: 'notes/archive/ghost.md', kind: 'file' as const, reason: 'not-found' as const }] }
+    const { view } = bench(vi.fn(async () => ok(deep)))
+    const notes = await rowOf(view, 'notes')
+    expect(notes.querySelector('[data-memory-unreadable]')).toBeNull()
+    expect(notes.textContent).not.toContain('项')
+    const skills = await rowOf(view, 'skills')
+    expect(skills.textContent).toContain('0 项')
+  })
 })
