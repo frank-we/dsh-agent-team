@@ -251,13 +251,18 @@ describe('the board card dispatches a Task to a Member', () => {
 
     fireEvent.click(within(picker).getByRole('button', { name: '确认派发' }))
     await waitFor(() => { expect(b.reply).toHaveBeenCalledTimes(1) })
-    // Two names, one Message: the roster decides the order, and the Host parses the mentions out of this body.
+    // Two names, one Message: the roster decides the order. The Host resolves recipients from the body
+    // alone, and this send adds nothing beside it — no reply target, no `@all` — so these two names are
+    // the whole recipient set. That resolution is the Host suite's to assert; the sender is dropped
+    // there, and a non-workspace name never becomes a recipient at all.
     const body = (b.reply.mock.calls[0]![0] as { body?: string }).body
     expect(body).toBe('@builder @worker 这条任务还没人接手：请接手，并在 Thread 里认领一条方向。')
-    // The body is this card's deliverable and the resolver is the shared delivery scan, so reading my
-    // sentence back through the roster is the Client-side half of "the written handle is the Member":
-    // exactly the two rows pressed, no substitute, nothing extra. Feed it one name and it narrows, which
-    // is what makes the pair above a reading rather than a constant.
+    // A proxy for that resolution, never a replacement: `mentionedMemberIds` reads the body with the
+    // same scan and the same candidate scope — the Workspace the picker was itself built from — so
+    // reading my sentence back is the Client-side half of "the written handle is the Member": exactly
+    // the two rows pressed, no substitute. The Host additionally drops inactive and archived Members,
+    // which the roster below may still list. Feeding one name narrows the result, which is what makes
+    // the pair above a reading rather than a constant.
     // The fixture's member rows predate `capabilityState`, so the cast bridges that gap rather than
     // declaring a second roster of my own that could drift from the one the board actually reads.
     const roster = ((await b.members({ workspaceId: 'w1' })) as unknown as { value: readonly AgentTeamClientMemberStatus[] }).value
