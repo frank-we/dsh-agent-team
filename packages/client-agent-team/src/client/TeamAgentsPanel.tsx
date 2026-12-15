@@ -879,7 +879,7 @@ function AgentRow({ workspaceId, leaveWorkspace, status, current, refreshedRoste
           ? <div className={`${css.agentSelect} ${css.agentNotStarted}`}>
             <TeamMemberIdentity status={status} presence={view} name={status.member.handle.replace(/^@/, '')} className={css.agentCopy} note={notes} t={t} />
           </div>
-          : <button type="button" className={css.agentSelect} aria-label={t('openAgentSession', { name: status.member.handle })} aria-current={current ? 'page' : undefined} disabled={view.availability !== 'active'} onClick={() => {
+          : <button type="button" className={css.agentSelect} aria-label={t('openAgentSession', { name: status.member.handle })} aria-current={current ? 'page' : undefined} disabled={!view.openable} onClick={() => {
             openMemberSession(sessionId, message => {
               setRowAlert(t('openAgentSessionFailed', { name: status.member.handle.replace(/^@/, ''), message }))
             })
@@ -924,7 +924,7 @@ function AgentRow({ workspaceId, leaveWorkspace, status, current, refreshedRoste
             <BlockerDetail detail={blocker.detail} t={t} />
           </Fragment>)}
         </div>
-        <div className={css.executionRecoveryActions} data-recovery-actions>
+        {view.strategy !== undefined && <div className={css.executionRecoveryActions} data-recovery-actions>
           <Button
             variant="outline"
             size="sm"
@@ -932,7 +932,7 @@ function AgentRow({ workspaceId, leaveWorkspace, status, current, refreshedRoste
           >
             {t(resetOffered ? 'executionStartNewSession' : 'executionRetry')}
           </Button>
-        </div>
+        </div>}
       </div>}
       {view.lastReset !== undefined && (
         <p
