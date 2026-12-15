@@ -416,6 +416,10 @@ describe('Team agent surfaces', () => {
         availability: view.availability,
         presence: view.presence,
         ...(view.diagnostic === undefined ? {} : { diagnostic: view.diagnostic }),
+        // The Host derives the entry from the address's own facts: an address that never started has no Binding and so
+        // no strategy, while one that failed keeps the strategy its base row carried. Dropping it here would test a
+        // shape the Host never sends.
+        ...(view.availability === 'not-started' ? {} : base.execution?.strategy === undefined ? {} : { strategy: base.execution.strategy }),
       },
     })
     b.members.mockImplementation((async ({ workspaceId }: { workspaceId?: string }) => {
@@ -1470,7 +1474,7 @@ describe('Team create dialog route pre-check', () => {
     const b = await runtimeWithTeam({ initialProjects: true })
     const base = b.status('member:discarded', 'w1', 'discarded', 'unavailable')
     // The first read offers the reset; the refresh the refusal awaits installs the same address with no strategy, so
-    // its one entry is the retry. The block is still on screen — the calm answer would deny a live button either way.
+    // it draws no entry at all. The block is still on screen — the calm answer may only speak where nothing is offered.
     let refusedYet = false
     b.members.mockImplementation(async () => ({ ok: true, value: [{
       ...base,
@@ -1488,9 +1492,10 @@ describe('Team create dialog route pre-check', () => {
     b.abandonMemberSession.mockResolvedValueOnce({ ok: true, value: { kind: 'rejected', reason: 'no-open-attempt' } } as never)
     refusedYet = true
     fireEvent.click(retryButton(blockOf(b.view, 'member:discarded')))
-    // The refresh and the notice land in one commit, so the retry's word is the point where this decision is already
-    // rendered: a suppressed notice here is suppressed, not merely late.
-    await waitFor(() => { expect(retryButton(blockOf(b.view, 'member:discarded')).textContent).toBe(zh.executionRetry) })
+    // The refresh and the block land in one commit, so the missing entry is the point where this decision is already
+    // rendered: a suppressed notice here is suppressed, not merely late. The refreshed address carries no strategy, and
+    // a state with no proven action draws no button rather than wrapping a no-op in the retry's word.
+    await waitFor(() => { expect(actionsOf(blockOf(b.view, 'member:discarded')), 'no proven action, no entry').toBeNull() })
     expect(b.view.container.querySelector('[data-session-notice]')).toBeNull()
     await b.runtime.dispose()
   })
@@ -1618,6 +1623,28 @@ describe('Team create dialog route pre-check', () => {
       expect(buttons, entry.id).toHaveLength(1)
       expect(buttons[0]!.textContent, entry.id).toBe(entry.entry)
     }
+    await b.runtime.dispose()
+  })
+
+  it('keeps a failed address off the open path, and draws no entry where the Host proved no action', async () => {
+    const b = await runtimeWithTeam({ initialProjects: true })
+    // The orphan shape: an address whose execution is active and holds a Session, and whose failure is real. An error is
+    // not a licence to jump into that Session, and the Host proved no action for this address — so the block keeps its
+    // reason and draws no button, rather than offering a click that changes nothing.
+    const failed = b.status('member:failed-here', 'w1', 'failed-here', 'error')
+    const healthy = b.status('member:builder', 'w1', 'builder', 'available')
+    expect(memberExecutionView(failed as never, 'w1' as never).openable).toBe(false)
+    expect(memberExecutionView(healthy as never, 'w1' as never).openable).toBe(true)
+    b.members.mockImplementation(async () => ({ ok: true, value: [failed as never, healthy as never] }))
+    b.publishWorkspaceUpdate()
+    fireEvent.click(b.view.getByRole('button', { name: '团队' }))
+    await b.view.findByText('failed-here')
+    expect(actionsOf(blockOf(b.view, 'member:failed-here')), 'no proven action, no entry').toBeNull()
+    const openButtonOf = (handle: string): HTMLButtonElement =>
+      [...b.view.container.querySelectorAll('[data-agent-row]')].find(row => row.textContent?.includes(handle))!.querySelector('button') as HTMLButtonElement
+    // The visible row agrees with the projection it draws from: one fact, four surfaces.
+    expect(openButtonOf('failed-here').disabled, 'an errored address offers no jump').toBe(true)
+    expect(openButtonOf('builder').disabled, 'a healthy address still opens').toBe(false)
     await b.runtime.dispose()
   })
 

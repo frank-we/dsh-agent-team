@@ -17,7 +17,7 @@ export interface MemberExecutionView {
   readonly diagnostics?: readonly AgentTeamMemberBlocker[]
   /** The Session this Workspace holds, absent when it holds none. */
   readonly sessionId?: AgentTeamClientMemberStatus['sessions'][number]['sessionId']
-  /** Whether the row may open that Session: a live address with a Session, never an optimistic guess. */
+  /** Whether the row may open that Session: a live address with a Session, and never one whose address carries an error. */
   readonly openable: boolean
   /**
    * This address's own capability state, present only when the read named this Workspace and its projection arrived.
@@ -56,7 +56,7 @@ export function memberExecutionView(status: AgentTeamClientMemberStatus, workspa
     ...(diagnostic === undefined ? {} : { diagnostic }),
     ...(mine.length > 1 ? { diagnostics: mine } : {}),
     ...(sessionId === undefined ? {} : { sessionId }),
-    openable: scoped.availability === 'active' && sessionId !== undefined,
+    openable: scoped.availability === 'active' && scoped.presence !== 'error' && sessionId !== undefined,
     capabilityState: status.capabilityState,
     ...(scoped.lastReset === undefined ? {} : { lastReset: scoped.lastReset }),
     ...(scoped.strategy === undefined ? {} : { strategy: scoped.strategy }),
