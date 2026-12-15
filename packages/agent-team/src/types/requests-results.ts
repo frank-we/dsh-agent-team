@@ -541,10 +541,10 @@ export type AgentTeamAbandonMemberSessionRejection =
   | 'running'
   /** The address holds no live generation to abandon for. */
   | 'no-binding'
-  /** The binding was already discarded: an older datum, whose recovery is its own action. */
-  | 'binding-discarded'
+  /** The binding is suspended or retired: this action switches an active or a discarded one, never those. */
+  | 'binding-unavailable'
   | 'member-not-enabled'
-  /** The address holds no attempt whose outcome this ledger cannot already prove. */
+  /** The address is healthy and holds no attempt: a switch here would discard a Session nothing asked to replace. */
   | 'no-open-attempt'
   /** The old generation's pending input could not be discarded, so the switch was not started. */
   | 'pending-input-uncanceled'

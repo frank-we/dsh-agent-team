@@ -847,7 +847,7 @@ describe('fresh-session recovery over a paused address', () => {
     expect(result).toEqual({ kind: 'rejected', reason: 'no-open-attempt' })
   })
 
-  it('answers a typed refusal, never a silent no-op, for an address whose execution was discarded', async () => {
+  it('gives a discarded address a fresh Session, which is the one road out of a terminal binding', async () => {
     const adapter = new ScriptedAdapter()
     const boot = await bootMemberHarness(adapter, 'jsonl', undefined, false, 'sqlite')
     boots.push(boot)
@@ -856,11 +856,62 @@ describe('fresh-session recovery over a paused address', () => {
       handle: 'abandon-discarded', description: 'Discarded address', presetId: 'team-member', projectRefs: [],
     })
     const memberId3 = added.status.member.memberId
+    const ledger = (boot.ctx.agentTeam as unknown as { requireLedger(): AgentTeamLedger }).requireLedger()
+    const discardedAt = ledger.executionBindingOf(memberId3, boot.workspaceId)!
     const discarded = await boot.ctx.agentTeam.discardExecution({ requestId: requestId('abandon-discard'), memberId: memberId3, workspaceId: boot.workspaceId })
     expect(discarded.kind).toBe('discarded')
-    const result = await boot.ctx.agentTeam.abandonMemberSession({
-      requestId: requestId('abandon-discarded-session'), memberId: memberId3, workspaceId: boot.workspaceId,
+    const executionOf = (memberId: string) => (boot.ctx.agentTeam as unknown as {
+      executionStatusFor: (memberId: unknown, workspaceId: unknown) => { readonly availability: string; readonly diagnostic?: { readonly class: string } }
+    }).executionStatusFor(memberId, boot.workspaceId)
+    expect(executionOf(memberId3).availability).toBe('discarded')
+    const requestId2 = requestId('abandon-discarded-session')
+    const result = await boot.ctx.agentTeam.abandonMemberSession({ requestId: requestId2, memberId: memberId3, workspaceId: boot.workspaceId })
+    expect(result.kind).toBe('restarted')
+    if (result.kind !== 'restarted') return
+    const after = ledger.executionBindingOf(memberId3, boot.workspaceId)!
+    expect(after.state).toBe('active')
+    expect(after.generation).toBe(discardedAt.generation + 1)
+    expect(after.currentSessionId).not.toBe(discardedAt.currentSessionId)
+    // Nothing was waiting on a terminal binding, so the switch discarded nothing, and it says so.
+    expect(result.droppedInputCount).toBe(0)
+    expect(ledger.memberSessionResetOf(memberId3, boot.workspaceId)).toMatchObject({ droppedInputCount: 0, liveBefore: false })
+    // The address reads executable again, and a Host that took no part in the switch reads the same binding.
+    expect(executionOf(memberId3).availability).toBe('active')
+    const reopened = await bootMemberHarness(adapter, 'jsonl', { root: boot.root }, false, 'sqlite')
+    boots.push(reopened)
+    const reread = (reopened.ctx.agentTeam as unknown as { requireLedger(): AgentTeamLedger }).requireLedger()
+    expect(reread.executionBindingOf(memberId3, reopened.workspaceId)).toEqual(after)
+  })
+
+  it('switches a Session whose failure no retry heals, and leaves a resumable one alone', async () => {
+    const adapter = new ScriptedAdapter()
+    const boot = await bootMemberHarness(adapter, 'jsonl', undefined, false, 'sqlite')
+    boots.push(boot)
+    const added = await boot.ctx.agentTeam.addMember({
+      requestId: requestId('abandon-unhealable'), workspaceId: boot.workspaceId,
+      handle: 'abandon-unhealable', description: 'Unhealable Session', presetId: 'team-member', projectRefs: [],
     })
-    expect(result).toEqual({ kind: 'rejected', reason: 'binding-discarded' })
+    const memberId2 = added.status.member.memberId
+    const ledger = (boot.ctx.agentTeam as unknown as { requireLedger(): AgentTeamLedger }).requireLedger()
+    const key = { memberId: memberId2, workspaceId: boot.workspaceId }
+    const diagnostics = (boot.ctx.agentTeam as unknown as {
+      diagnostics: { set: (key: unknown, slot: string, value: unknown) => void; clear: (key: unknown, slot: string) => boolean }
+    }).diagnostics
+    // A saved tool selection whose effect never converged: the retry reports the same failure, so the row's one
+    // honest entry is a new Session. A runtime failure by contrast is healed in place, so this action must refuse.
+    diagnostics.set(key, 'capabilityApply', { class: 'capability-apply', detail: 'optional tools did not converge' })
+    const executionOf = (memberId: string) => (boot.ctx.agentTeam as unknown as {
+      executionStatusFor: (memberId: unknown, workspaceId: unknown) => { readonly diagnostic?: { readonly class: string } }
+    }).executionStatusFor(memberId, boot.workspaceId)
+    expect(executionOf(memberId2).diagnostic).toMatchObject({ class: 'capability-apply' })
+    const switched = await boot.ctx.agentTeam.abandonMemberSession({ requestId: requestId('abandon-unhealable-session'), memberId: memberId2, workspaceId: boot.workspaceId })
+    expect(switched.kind).toBe('restarted')
+    expect(ledger.executionBindingOf(memberId2, boot.workspaceId)!.generation).toBe(2)
+    diagnostics.clear(key, 'capabilityApply')
+    diagnostics.set(key, 'runtime', 'model failed')
+    expect(executionOf(memberId2).diagnostic).toMatchObject({ class: 'runtime' })
+    const resumable = await boot.ctx.agentTeam.abandonMemberSession({ requestId: requestId('abandon-resumable-runtime'), memberId: memberId2, workspaceId: boot.workspaceId })
+    expect(resumable).toEqual({ kind: 'rejected', reason: 'no-open-attempt' })
+    expect(ledger.executionBindingOf(memberId2, boot.workspaceId)!.generation).toBe(2)
   })
 })

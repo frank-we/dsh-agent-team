@@ -2712,6 +2712,11 @@ export class AgentTeamLedger {
     return this.state.routeAttempts
   }
 
+  committedReceiptOf(requestId: AgentTeamRequestId): AgentTeamOperationReceipt | undefined {
+    const stored = this.state.byRequest.get(requestId)
+    return stored === undefined ? undefined : this.receipt(stored)
+  }
+
   sessionResetIntentOf(requestId: AgentTeamRequestId): AgentTeamMemberSessionResetIntentOperation['data'] | undefined {
     const stored = this.state.byRequest.get(`agent-team:session-reset-intent:${String(requestId)}` as AgentTeamRequestId)
     return stored !== undefined && stored.kind === 'team/member-session-reset-intent' ? stored.data : undefined
@@ -3151,7 +3156,7 @@ export class AgentTeamLedger {
       if (member.state !== 'enabled') throw new Error(`Agent Member '${member.memberId}' cannot reset a Session: ${member.state}`)
       if (!this.participatesIn(member.memberId, request.workspaceId)) throw new Error(`Agent Member '${member.memberId}' does not participate in Workspace '${request.workspaceId}'`)
       const held = this.state.executionBindings.get(bindingKey(member.memberId, request.workspaceId))
-      if (held === undefined || held.state !== 'active') throw new Error(`Agent Member '${member.memberId}' has no active Binding in Workspace '${request.workspaceId}' to reset`)
+      if (held === undefined || (held.state !== 'active' && held.state !== 'discarded')) throw new Error(`Agent Member '${member.memberId}' has no active Binding in Workspace '${request.workspaceId}' to reset`)
       if (held.currentSessionId !== request.expectedSessionId || held.generation !== request.expectedGeneration) throw new Error(`Agent Member '${member.memberId}' holds a different Binding in Workspace '${request.workspaceId}' than the one this reset expects`)
       if (request.successorSessionId === held.currentSessionId) throw new Error(`Agent Member '${member.memberId}' names its own Sessions as the successor of a reset`)
       const operation: AgentTeamMemberSessionResetIntentOperation = Object.freeze({
@@ -3182,7 +3187,7 @@ export class AgentTeamLedger {
       if (!this.participatesIn(member.memberId, request.workspaceId)) throw new Error(`Agent Member '${member.memberId}' does not participate in Workspace '${request.workspaceId}'`)
       const held = this.state.executionBindings.get(bindingKey(member.memberId, request.workspaceId))
       if (held === undefined) throw new Error(`Agent Member '${member.memberId}' has no Binding in Workspace '${request.workspaceId}' to replace`)
-      if (held.state !== 'active') throw new Error(`Agent Member '${member.memberId}' cannot replace a ${held.state} Binding in Workspace '${request.workspaceId}'`)
+      if (held.state !== 'active' && held.state !== 'discarded') throw new Error(`Agent Member '${member.memberId}' cannot replace a ${held.state} Binding in Workspace '${request.workspaceId}'`)
       if (held.currentSessionId !== request.expectedSessionId || held.generation !== request.expectedGeneration) throw new Error(`Agent Member '${member.memberId}' holds a different Binding in Workspace '${request.workspaceId}' than the one this request expects`)
       const generation = held.generation + 1
       if (!Number.isSafeInteger(generation)) throw new Error(`Agent Member '${member.memberId}' has exhausted the Binding generations of Workspace '${request.workspaceId}'`)
@@ -6742,7 +6747,7 @@ export class AgentTeamLedger {
       const prior = projection.executionBindings.get(bindingKey(resetMemberId, resetWorkspaceId))
       if (member === undefined || member.state !== 'enabled'
         || !this.participatesInFrom(projection, resetMemberId, resetWorkspaceId)
-        || prior === undefined || prior.state !== 'active'
+        || prior === undefined || (prior.state !== 'active' && prior.state !== 'discarded')
         || prior.currentSessionId !== previousSessionId || prior.generation !== previousGeneration
         || successorSessionId === previousSessionId
         || droppedInputIds.some(id => id.trim() === '')) {
@@ -6769,7 +6774,7 @@ export class AgentTeamLedger {
       const prior = projection.executionBindings.get(bindingKey(binding.memberId, binding.workspaceId))
       if (member === undefined || member.state !== 'enabled'
         || !this.participatesInFrom(projection, binding.memberId, binding.workspaceId)
-        || prior === undefined || prior.state !== 'active'
+        || prior === undefined || (prior.state !== 'active' && prior.state !== 'discarded')
         || prior.currentSessionId !== previousSessionId || prior.generation !== previousGeneration
         || binding.state !== 'active' || binding.generation !== previousGeneration + 1) {
         throw new Error('invalid Member Binding replacement')
