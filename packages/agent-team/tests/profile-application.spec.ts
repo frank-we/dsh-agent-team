@@ -205,7 +205,10 @@ describe('profile application', () => {
       detail: "'model' threw while installing: model executor refused",
     })
     // The failed record is what a settled read returns: a page must never fall back to the older revision.
-    expect(applications.read({ memberId, workspaceId: alpha }, alphaAgent).application.code).toBe('capability-apply-failed')
+    const settled = applications.read({ memberId, workspaceId: alpha }, alphaAgent).application
+    expect(settled.kind).toBe('failed')
+    if (settled.kind !== 'failed') throw new Error('a settled read must return the failure, not an older revision')
+    expect(settled.code).toBe('capability-apply-failed')
   })
 
   it('reports a rejected effective profile as failed without installing anything', async () => {
