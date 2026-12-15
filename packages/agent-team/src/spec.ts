@@ -291,11 +291,18 @@ const threadSchema = z.object({
   revision: z.number().int().positive(),
 }).strict().transform(omitUndefined)
 
+const gateRecheckSchema = z.object({
+  signedBy: memberIdSchema,
+  signedAt: z.string(),
+  version: z.number().int().positive(),
+}).strict()
+
 const taskGateSchema = z.object({
   gateId: z.string().min(1),
   label: z.string().min(1),
   signedBy: memberIdSchema.optional(),
   signedAt: z.string().optional(),
+  recheckOf: gateRecheckSchema.optional(),
 }).strict().transform(omitUndefined)
 
 const whiteboardAttemptSchema = z.object({
@@ -308,11 +315,12 @@ const taskWhiteboardSchema = z.object({
   goal: z.object({ text: z.string().min(1), author: memberIdSchema, at: z.string() }).strict().optional(),
   gates: z.array(taskGateSchema),
   attempts: z.array(whiteboardAttemptSchema).optional(),
+  version: z.number().int().positive().optional(),
 }).strict().transform(omitUndefined)
 
 const whiteboardWriteSchema = z.union([
   z.object({ kind: z.literal('define'), goal: z.string().min(1), gates: z.array(z.string().min(1)) }).strict(),
-  z.object({ kind: z.literal('tick'), gateId: z.string().min(1), checked: z.boolean() }).strict(),
+  z.object({ kind: z.literal('tick'), gateId: z.string().min(1), checked: z.boolean(), version: z.number().int().positive().optional() }).strict(),
   z.object({ kind: z.literal('appendAttempt'), text: z.string().min(1) }).strict(),
 ])
 
@@ -487,7 +495,16 @@ const claimsReleasedActivitySchema = z.object({
   claimRefs: z.array(claimRefSchema).min(1),
 }).strict()
 
-const activitySchema = z.discriminatedUnion('kind', [claimActivitySchema, taskActivitySchema, claimsReleasedActivitySchema])
+const whiteboardActivitySchema = z.object({
+  ...activityBase,
+  kind: z.literal('whiteboard'),
+  version: z.number().int().positive(),
+  previousVersion: z.number().int().nonnegative(),
+  goalChanged: z.boolean(),
+  gatesChanged: z.boolean(),
+}).strict()
+
+const activitySchema = z.discriminatedUnion('kind', [claimActivitySchema, taskActivitySchema, claimsReleasedActivitySchema, whiteboardActivitySchema])
 
 const threadFactSchema = z.discriminatedUnion('kind', [
   z.object({ kind: z.literal('message'), sequence: z.number().int().positive(), message: messageSchema,
@@ -1292,6 +1309,7 @@ const storedAgentTeamOperationSchema = z.discriminatedUnion('kind', [
       taskRef: taskRefSchema,
       thread: threadSchema,
       whiteboard: taskWhiteboardSchema,
+      activity: whiteboardActivitySchema.optional(),
       inbox: inboxDeltaSchema,
     }).strict(),
   }).strict(),

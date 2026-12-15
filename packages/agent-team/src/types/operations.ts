@@ -22,6 +22,7 @@ import type {
   AgentTeamTaskActivity,
   AgentTeamTaskRef,
   AgentTeamTaskWhiteboard,
+  AgentTeamWhiteboardActivity,
   AgentTeamWhiteboardWrite,
   AgentTeamThread,
   AgentTeamThreadAttention,
@@ -724,6 +725,7 @@ export interface AgentTeamTaskWhiteboardChangedOperation extends AgentTeamOperat
     readonly taskRef: AgentTeamTaskRef
     readonly thread: AgentTeamThread
     readonly whiteboard: AgentTeamTaskWhiteboard
+    readonly activity?: AgentTeamWhiteboardActivity | undefined
     readonly inbox: AgentTeamInboxDelta
   }
 }

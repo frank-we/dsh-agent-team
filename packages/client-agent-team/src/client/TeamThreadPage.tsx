@@ -283,7 +283,8 @@ export function TeamThreadPage(props: TeamThreadPageProps) {
         whiteboardRequest.current = undefined
         setWhiteboardNotice(value.reason === 'whiteboard-writer'
           ? (write.kind === 'tick' ? t('whiteboardRejectedWriterTick') : t('whiteboardRejectedWriterDraft'))
-          : value.reason === 'whiteboard-timing' ? t('whiteboardRejectedTiming') : t('whiteboardRejectedShape'))
+          : value.reason === 'whiteboard-timing' ? t('whiteboardRejectedTiming')
+            : value.reason === 'whiteboard-version' ? t('whiteboardRejectedVersion') : t('whiteboardRejectedShape'))
       }
     } catch {
       setWhiteboardNotice(t('whiteboardUnknown'))
@@ -816,7 +817,7 @@ export function TeamThreadPage(props: TeamThreadPageProps) {
              ? <p className={threadCss.taskWriteSlotState}>{t('whiteboardGoalEmpty')}</p>
              : <>
                  <p className={threadCss.taskWhiteboardValue} data-whiteboard-goal>{whiteboard.goal.text}</p>
-                 <p className={threadCss.taskWhiteboardByline}>{t('whiteboardWrittenBy', { name: memberName(whiteboard.goal.author), at: formatAbsoluteTime(whiteboard.goal.at) })}</p>
+                 <p className={threadCss.taskWhiteboardByline} data-whiteboard-goal-version={whiteboard.version ?? 1}>{t('whiteboardWrittenBy', { name: memberName(whiteboard.goal.author), at: formatAbsoluteTime(whiteboard.goal.at) })} · {t('whiteboardGoalVersion', { version: whiteboard.version ?? 1 })}</p>
                </>}
          </div>
          {canDefine && !whiteboardEditing && <button type="button" className={threadCss.taskWhiteboardAction} onClick={() => {
@@ -846,11 +847,14 @@ export function TeamThreadPage(props: TeamThreadPageProps) {
                  {whiteboardGates.map(gate => <li key={gate.gateId} data-whiteboard-gate={gate.gateId}>
                    <span className={threadCss.taskGateLabel}>{gate.label}</span>
                    {gate.signedBy === undefined
-                     ? canAccept ? <button type="button" className={threadCss.taskWhiteboardAction} disabled={whiteboardPending}
-                         onClick={() => { void writeWhiteboard({ kind: 'tick', gateId: gate.gateId, checked: true }) }}>{t('whiteboardSign')}</button> : null
+                     ? <>
+                         {gate.recheckOf !== undefined && <span className={threadCss.taskGateSignature} data-whiteboard-recheck={gate.recheckOf.version}>{t('whiteboardRecheckNeeded')} {t('whiteboardRecheckLast', { name: memberName(gate.recheckOf.signedBy), at: formatAbsoluteTime(gate.recheckOf.signedAt) })}</span>}
+                         {canAccept ? <button type="button" className={threadCss.taskWhiteboardAction} disabled={whiteboardPending}
+                           onClick={() => { void writeWhiteboard({ kind: 'tick', gateId: gate.gateId, checked: true, version: whiteboard?.version ?? 1 }) }}>{t('whiteboardSign')}</button> : null}
+                       </>
                      : <span className={threadCss.taskGateSignature} data-whiteboard-signature>{t('whiteboardSigned', { name: memberName(gate.signedBy), at: formatAbsoluteTime(gate.signedAt ?? '') })}</span>}
                    {gate.signedBy !== undefined && gate.signedBy === projectView?.humanMemberId && task.resolution === 'open' && <button type="button" className={threadCss.taskWhiteboardAction} disabled={whiteboardPending}
-                     onClick={() => { void writeWhiteboard({ kind: 'tick', gateId: gate.gateId, checked: false }) }}>{t('whiteboardUnsign')}</button>}
+                     onClick={() => { void writeWhiteboard({ kind: 'tick', gateId: gate.gateId, checked: false, version: whiteboard?.version ?? 1 }) }}>{t('whiteboardUnsign')}</button>}
                  </li>)}
                </ul>}
          </div>

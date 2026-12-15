@@ -8,7 +8,7 @@ usePinnedBrowserLanguages('zh-CN')
 afterEach(cleanup)
 beforeEach(() => { localStorage.clear() })
 
-async function openTask(options?: { readonly seedTaskStatus?: 'todo' | 'in_progress' | 'in_review'; readonly claimedFirst?: boolean; readonly whiteboard?: { readonly goal?: string; readonly gates?: readonly string[]; readonly signed?: readonly number[] } }) {
+async function openTask(options?: { readonly seedTaskStatus?: 'todo' | 'in_progress' | 'in_review'; readonly claimedFirst?: boolean; readonly whiteboard?: { readonly goal?: string; readonly gates?: readonly string[]; readonly signed?: readonly number[]; readonly recheck?: readonly number[]; readonly version?: number } }) {
   const b = await runtimeWithTeam({ mode: 'team', workspaceId: 'w1', initialProjects: true,
     ...(options?.seedTaskStatus === undefined ? {} : { seedTaskStatus: options.seedTaskStatus }),
     ...(options?.whiteboard === undefined ? {} : { seedWhiteboard: options.whiteboard }),
@@ -33,14 +33,33 @@ describe('Task whiteboard writes', () => {
     fireEvent.click(b.view.getByRole('button', { name: '保存' }))
     await waitFor(() => expect(goalSlot(b).querySelector('[data-whiteboard-goal]')?.textContent).toBe('把白板写进去'))
     expect([...gateSlot(b).querySelectorAll('[data-whiteboard-gate]')].map(row => row.firstElementChild?.textContent)).toEqual(['目标能写', '门禁能勾'])
-    // Slice 1 has no version rewrite: nothing on the page may claim a v2 path exists.
-    expect(b.view.getByTestId('task-detail-rail').textContent).not.toContain('目标 v2')
+    // The first definition is version 1: the rail names the contract version the next signature belongs to.
+    expect(goalSlot(b).querySelector('[data-whiteboard-goal-version]')?.getAttribute('data-whiteboard-goal-version')).toBe('1')
+    expect(goalSlot(b).textContent).toContain('第 1 版')
     // Positive control: while nobody has claimed it, a second draft is not blocked either.
     fireEvent.click(within(goalSlot(b).closest('section') as HTMLElement).getByRole('button', { name: '编辑目标与门禁' }))
     fireEvent.change(b.view.getByLabelText('目标内容'), { target: { value: '把白板写进去（改一版草稿）' } })
     fireEvent.click(b.view.getByRole('button', { name: '保存' }))
     await waitFor(() => expect(goalSlot(b).querySelector('[data-whiteboard-goal]')?.textContent).toBe('把白板写进去（改一版草稿）'))
-    expect(b.view.getByTestId('task-detail-rail').textContent).not.toContain('目标 v2')
+    // A rewrite moves the board, and the row says which version the next signature belongs to.
+    expect(goalSlot(b).querySelector('[data-whiteboard-goal-version]')?.getAttribute('data-whiteboard-goal-version')).toBe('2')
+    expect(goalSlot(b).textContent).toContain('第 2 版')
+  })
+
+  it('shows an invalidated signature as a recheck, and signs it back against the version it read', async () => {
+    const b = await openTask({ seedTaskStatus: 'in_review', whiteboard: { goal: '把白板写进去', gates: ['目标能写', '门禁能勾'], recheck: [1], version: 2 } })
+    const rail = b.view.getByTestId('task-detail-rail')
+    const first = rail.querySelector('[data-whiteboard-gate="gate-1"]') as HTMLElement
+    // The old signature no longer counts: the row says so and asks again.
+    expect(first.querySelector('[data-whiteboard-signature]')).toBeNull()
+    // The wording is the one @pm fixed: a plain sentence plus where the old signature came from.
+    expect(first.querySelector('[data-whiteboard-recheck]')?.textContent).toContain('目标改过，这条请重新确认。')
+    expect(first.querySelector('[data-whiteboard-recheck]')?.textContent).toContain('上次：human')
+    fireEvent.click(within(first).getByRole('button', { name: '核过 · 签名' }))
+    await waitFor(() => expect(rail.querySelector('[data-whiteboard-gate="gate-1"] [data-whiteboard-signature]')?.textContent).toContain('human 核过'))
+    expect(rail.querySelector('[data-whiteboard-gate="gate-1"] [data-whiteboard-recheck]')).toBeNull()
+    // A tick names the board version it read, so the Host can refuse one that read an older contract.
+    expect(b.writeTaskWhiteboard.mock.calls.at(-1)?.[0].write).toMatchObject({ kind: 'tick', gateId: 'gate-1', checked: true, version: 2 })
   })
 
   it('offers no draft entry once someone has claimed the Task', async () => {

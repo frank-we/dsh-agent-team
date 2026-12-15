@@ -82,6 +82,14 @@ describe('Team presentation formatters', () => {
     const moved = formatActivity(activity({ kind: 'transfer', from: HUMAN_MEMBER_ID, to: HUMAN_MEMBER_ID }),
       { t, actorName: memberId => (memberId === HUMAN_MEMBER_ID ? 'human' : 'builder'), claims: [claim] })
     expect(moved).toBe('builder 把负责人从 human 转交给 human')
+    // A rewrite says which version it moved to, and a gates-only move must not claim the goal changed.
+    const rewrite = { kind: 'whiteboard' as const, version: 2, previousVersion: 1, goalChanged: true, gatesChanged: true }
+    expect(formatActivity(activity(rewrite), { t, actorName: () => 'builder', claims: [claim] }))
+      .toBe('builder 改了任务目标与完成门禁的条目')
+    expect(formatActivity(activity({ ...rewrite, goalChanged: false }), { t, actorName: () => 'builder', claims: [claim] }))
+      .toBe('builder 改了完成门禁的条目')
+    expect(formatActivity(activity({ ...rewrite, gatesChanged: false }), { t, actorName: () => 'builder', claims: [claim] }))
+      .toBe('builder 改了任务目标')
   })
 
   it('renders message time as clock time today, date+time within the year, full date otherwise', () => {

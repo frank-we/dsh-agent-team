@@ -370,14 +370,16 @@ export async function runtimeWithTeam(options?: { mode?: 'team'; mainPanelId?: s
     lastActivityAt: seed.occurredAt,
   }))
   /** The whiteboard the fake Host projects: absent until the dispatcher writes it, like the real seam. */
-  let whiteboard: { goal?: { text: string; author: string; at: string }; gates: Array<{ gateId: string; label: string; signedBy?: string; signedAt?: string }>; attempts?: Array<{ text: string; author: string; at: string }> } | undefined = undefined
-  const seedWhiteboard = (seed: { readonly goal?: string; readonly gates?: readonly string[]; readonly signed?: readonly number[]; readonly attempts?: readonly { readonly text: string; readonly author?: string; readonly at?: string }[] } | undefined): void => {
+  let whiteboard: { goal?: { text: string; author: string; at: string }; gates: Array<{ gateId: string; label: string; signedBy?: string; signedAt?: string; recheckOf?: { signedBy: string; signedAt: string; version: number } }>; attempts?: Array<{ text: string; author: string; at: string }>; version?: number } | undefined = undefined
+  const seedWhiteboard = (seed: { readonly goal?: string; readonly gates?: readonly string[]; readonly signed?: readonly number[]; readonly recheck?: readonly number[]; readonly version?: number; readonly attempts?: readonly { readonly text: string; readonly author?: string; readonly at?: string }[] } | undefined): void => {
     whiteboard = seed === undefined ? undefined : {
       ...(seed.goal === undefined ? {} : { goal: { text: seed.goal, author: 'member:human', at: '2026-10-14T08:00:00.000Z' } }),
       gates: (seed.gates ?? []).map((label, index) => ({ gateId: `gate-${index + 1}`, label,
-        ...((seed.signed ?? []).includes(index + 1) ? { signedBy: 'member:human', signedAt: '2026-10-14T08:05:00.000Z' } : {}) })),
+        ...((seed.signed ?? []).includes(index + 1) ? { signedBy: 'member:human', signedAt: '2026-10-14T08:05:00.000Z' } : {}),
+        ...((seed.recheck ?? []).includes(index + 1) ? { recheckOf: { signedBy: 'member:human', signedAt: '2026-10-14T08:05:00.000Z', version: 1 } } : {}) })),
       ...(seed.attempts === undefined ? {} : { attempts: seed.attempts.map(attempt => ({ text: attempt.text,
         author: attempt.author ?? 'member:builder', at: attempt.at ?? '2026-10-14T08:10:00.000Z' })) }),
+      ...(seed.version === undefined ? {} : { version: seed.version }),
     }
   }
   seedWhiteboard(options?.seedWhiteboard)
@@ -1012,7 +1014,7 @@ export async function runtimeWithTeam(options?: { mode?: 'team'; mainPanelId?: s
   let whiteboardOutcome: 'committed' | 'rejected-writer' | 'rejected-timing' | 'stale' | 'failure' = 'committed'
   const seedWhiteboardOutcome = (next: typeof whiteboardOutcome): void => { whiteboardOutcome = next }
   const writeTaskWhiteboard = vi.fn(async (request: { requestId: string; taskRef: string; baseRevision: number; write:
-    { kind: 'define'; goal: string; gates: readonly string[] } | { kind: 'tick'; gateId: string; checked: boolean } }) => {
+    { kind: 'define'; goal: string; gates: readonly string[] } | { kind: 'tick'; gateId: string; checked: boolean; version?: number } }) => {
     if (whiteboardOutcome === 'failure') return { ok: false as const, error: { message: 'whiteboard unavailable (spec)' } }
     if (whiteboardOutcome === 'rejected-writer') return { ok: true as const, value: { kind: 'rejected' as const, reason: 'whiteboard-writer' } }
     if (whiteboardOutcome === 'rejected-timing') return { ok: true as const, value: { kind: 'rejected' as const, reason: 'whiteboard-timing' } }
@@ -1020,9 +1022,11 @@ export async function runtimeWithTeam(options?: { mode?: 'team'; mainPanelId?: s
     const write = request.write
     const at = '2026-10-14T10:00:00.000Z'
     whiteboard = write.kind === 'define'
-      ? { goal: { text: write.goal.trim(), author: 'member:human', at }, gates: write.gates.map((label, index) => ({ gateId: `gate-${index + 1}`, label })) }
+      ? { goal: { text: write.goal.trim(), author: 'member:human', at }, gates: write.gates.map((label, index) => ({ gateId: `gate-${index + 1}`, label })),
+        version: (whiteboard?.version ?? 0) + 1 }
       : { ...(whiteboard?.goal === undefined ? {} : { goal: whiteboard.goal }), gates: (whiteboard?.gates ?? []).map(gate => gate.gateId === write.gateId
-        ? (write.checked ? { ...gate, signedBy: 'member:human', signedAt: at } : { gateId: gate.gateId, label: gate.label }) : gate) }
+        ? (write.checked ? { gateId: gate.gateId, label: gate.label, signedBy: 'member:human', signedAt: at } : { gateId: gate.gateId, label: gate.label }) : gate),
+        ...(whiteboard?.version === undefined ? {} : { version: whiteboard.version }) }
     const thread = { ...(viewItems[0]?.thread as object), revision: request.baseRevision + 1 }
     viewItems = viewItems.map(item => ({ ...item, thread }))
     wakeAll()

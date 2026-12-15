@@ -1081,7 +1081,7 @@ export interface AgentTeamAppendTaskAttemptRequest {
   readonly text: string
 }
 
-export type AgentTeamWhiteboardRejection = 'whiteboard-writer' | 'whiteboard-timing' | 'whiteboard-shape'
+export type AgentTeamWhiteboardRejection = 'whiteboard-writer' | 'whiteboard-timing' | 'whiteboard-shape' | 'whiteboard-version'
 
 export type AgentTeamWriteTaskWhiteboardResult =
   | {
