@@ -37,7 +37,7 @@ function viewOf(tree: AgentTeamMemberMemoryTree): MemoryUnreadableView {
   const self = new Map<string, MemoryUnreadable[]>()
   const lost = new Map<string, MemoryUnreadable[]>()
   const orphans: MemoryUnreadable[] = []
-  for (const record of tree.unreadable) {
+  for (const record of tree.unreadable ?? []) {
     const target = known.has(record.path) ? self : lost
     if (target === self) {
       target.set(record.path, [...(target.get(record.path) ?? []), record])
@@ -189,7 +189,7 @@ export function MemberMemoryTree({ workspaceId, memberId, memberMemory, memberMe
 
   const view = tree === undefined ? { self: new Map(), lost: new Map(), orphans: [] } as unknown as MemoryUnreadableView : viewOf(tree)
   const complete = (path: string): boolean => tree === undefined
-    || !tree.unreadable.some(record => record.path === path || record.path.startsWith(`${path}/`))
+    || !(tree.unreadable ?? []).some(record => record.path === path || record.path.startsWith(`${path}/`))
 
   return (
     <div className={css.memoryPanes} data-member-memory="">
@@ -198,7 +198,7 @@ export function MemberMemoryTree({ workspaceId, memberId, memberMemory, memberMe
           ? <p className={css.memoryNote} role="status">{t('memberMemoryUnavailable')}</p>
           : tree === undefined
             ? <p className={css.memoryNote} role="status">{t('memberMemoryLoading')}</p>
-            : tree.entries.length === 0 && tree.unreadable.length === 0
+            : tree.entries.length === 0 && (tree.unreadable ?? []).length === 0
               ? <p className={css.memoryNote}>{t('memberMemoryEmpty')}</p>
               : <ul className={css.memoryTree}>
                 {(tree.entries ?? []).map(node => (
