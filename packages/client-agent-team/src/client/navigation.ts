@@ -31,6 +31,8 @@ export interface TeamNavigationSnapshot {
   /** A navigation fact, not an unread fact: selecting Inbox clears the Project/Thread faces, and a reload reopens the page. */
   inbox?: boolean
   board?: boolean
+  returnFace?: TeamReturnFace
+  projectTab?: TeamProjectTab
   /** Runtime-only Member Session embedded in the conversation seat; never persisted. */
   memberSessionId?: SessionId
   /** Runtime-only session to restore when the Member view closes; never persisted. */
@@ -54,6 +56,8 @@ function readSnapshot(): TeamNavigationSnapshot {
       ...(typeof projectRef === 'string' ? { projectRef: projectRef as AgentTeamProjectRef } : {}),
       ...(parsed.inbox === true ? { inbox: true } : {}),
       ...(parsed.board === true ? { board: true } : {}),
+      ...(parsed.returnFace === 'board' || parsed.returnFace === 'inbox' || parsed.returnFace === 'project' || parsed.returnFace === 'workspace' ? { returnFace: parsed.returnFace } : {}),
+      ...(parsed.projectTab === 'main' || parsed.projectTab === 'board' || parsed.projectTab === 'latest' ? { projectTab: parsed.projectTab } : {}),
       ...(hasDiscussion ? {
         discussionRef: parsed.discussionRef as AgentTeamThreadRef,
         ...(parsed.discussionAnchor === 'unread' ? { discussionAnchor: 'unread' as const } : {}),
@@ -71,7 +75,7 @@ function readSnapshot(): TeamNavigationSnapshot {
 
 function persistSnapshot(snapshot: TeamNavigationSnapshot): void {
   if (typeof localStorage === 'undefined') return
-  const { mode, workspaceId, projectRef, taskRef, threadRef, taskNumber, discussionRef, discussionAnchor, inbox, board } = snapshot
+  const { mode, workspaceId, projectRef, taskRef, threadRef, taskNumber, discussionRef, discussionAnchor, inbox, board, returnFace, projectTab } = snapshot
   persistLocallyBestEffort({
     mode,
     ...(workspaceId === undefined ? {} : { workspaceId }),
@@ -83,6 +87,8 @@ function persistSnapshot(snapshot: TeamNavigationSnapshot): void {
     ...(taskNumber === undefined ? {} : { taskNumber }),
     ...(discussionRef === undefined ? {} : { discussionRef }),
     ...(discussionAnchor === undefined ? {} : { discussionAnchor }),
+    ...(returnFace === undefined ? {} : { returnFace }),
+    ...(projectTab === undefined ? {} : { projectTab }),
   })
 }
 
@@ -115,6 +121,7 @@ export interface TeamNavigationActions {
   closeDiscussion: () => void
   selectInbox: () => void
   selectBoard: () => void
+  selectProjectTab: (tab: TeamProjectTab) => void
   backToWorkspace: () => void
   /** Swap the conversation seat to a Member Session. `returnToSessionId` is captured once, so switching Member Sessions keeps the original target. */
   enterMemberSession: (sessionId: SessionId, returnToSessionId?: SessionId) => void
@@ -126,12 +133,18 @@ export interface SelectDiscussionOptions {
   readonly anchor?: TeamDiscussionAnchor
 }
 
+export type TeamReturnFace = 'board' | 'inbox' | 'project' | 'workspace'
+
+export type TeamProjectTab = 'main' | 'board' | 'latest'
+
 export interface SelectThreadOptions {
   /**
    * False drops any open discussion panel even when the Task is in the same Project. Promotion is the one caller that
    * needs this: the discussion became the Task, so there is no separate panel to restore.
    */
   readonly preserveDiscussion?: boolean
+  readonly returnTo?: TeamReturnFace
+  readonly projectTab?: TeamProjectTab
 }
 
 function isReselectingActiveMember(snapshot: TeamNavigationSnapshot, sessionId: SessionId): boolean {
@@ -165,7 +178,8 @@ export class TeamNavigation {
       closeDiscussion: () => { this.clearMemberSession(); this.setDiscussion(undefined) },
       selectInbox: () => { this.clearMemberSession(); this.setInbox() },
       selectBoard: () => { this.clearMemberSession(); this.setBoard() },
-      backToWorkspace: () => { this.clearMemberSession(); this.setThread(undefined) },
+      selectProjectTab: tab => { this.setProjectTab(tab) },
+      backToWorkspace: () => { this.clearMemberSession(); this.back() },
       enterMemberSession: (sessionId, returnToSessionId) => { this.setMemberSession(sessionId, returnToSessionId) },
       exitMemberSession: () => { this.clearMemberSession() },
     }
@@ -259,7 +273,39 @@ export class TeamNavigation {
         ...(projectRef === undefined ? {} : { projectRef }),
         ...(taskRef === undefined ? {} : { taskRef }),
         ...(taskNumber === undefined ? {} : { taskNumber }),
+        ...(options?.returnTo === undefined
+          ? (this.snapshot.returnFace === undefined ? {} : { returnFace: this.snapshot.returnFace })
+          : { returnFace: options.returnTo }),
+        ...(options?.projectTab === undefined
+          ? (this.snapshot.projectTab === undefined ? {} : { projectTab: this.snapshot.projectTab })
+          : { projectTab: options.projectTab }),
       }
+    }
+    this.commit()
+  }
+
+  private setProjectTab(tab: TeamProjectTab): void {
+    if (this.snapshot.projectTab === tab) return
+    this.snapshot = { ...this.snapshot, projectTab: tab }
+    this.commit()
+  }
+
+  private back(): void {
+    if (this.snapshot.returnFace === undefined) {
+      this.setThread(undefined)
+      return
+    }
+    const { returnFace, projectRef, projectTab, discussionRef, discussionAnchor, taskRef: _taskRef, threadRef: _threadRef, taskNumber: _taskNumber, inbox: _inbox, board: _board, returnToSessionId: _returnToSessionId, ...base } = this.snapshot
+    const face = returnFace ?? (projectRef === undefined ? 'workspace' : 'project')
+    this.snapshot = {
+      ...base,
+      ...(face === 'board' ? { board: true } : {}),
+      ...(face === 'inbox' ? { inbox: true } : {}),
+      ...(face === 'project' && projectRef !== undefined ? {
+        projectRef,
+        ...(projectTab === undefined ? {} : { projectTab }),
+        ...(discussionRef === undefined ? {} : { discussionRef, ...(discussionAnchor === undefined ? {} : { discussionAnchor }) }),
+      } : {}),
     }
     this.commit()
   }

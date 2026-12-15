@@ -13,7 +13,7 @@ const shared = globalThis[key] ??= {
   replacementCalls: [],
   /** 'done' | 'held' — held resolves through the exported gates. */
   probeMode: 'done',
-  /** Gate pair for the held-body fixture: started resolves when the body starts. */
+  /** Gate pair for the held-body fixture: started receives the starting Agent session id. */
   held: { started: null, release: null },
 }
 
