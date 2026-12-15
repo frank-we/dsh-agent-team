@@ -4,10 +4,15 @@ import type { ExecutionDiagnosticSlots } from './execution-diagnostics.ts'
 import type {
   AgentTeamClientExecutionStatus,
   AgentTeamClientSessionReset,
+  AgentTeamMemberBlocker,
+  AgentTeamMemberDiagnostic,
+  AgentTeamMemberDiagnosticSlot,
+  AgentTeamMemberId,
   AgentTeamWorkspaceExecutionBinding,
 } from './types.ts'
 
 export interface WorkspaceExecutionFacts {
+  readonly memberId: AgentTeamMemberId
   readonly workspaceId: WorkspaceId
   readonly memberState: 'enabled' | 'suspended' | 'inactive' | 'archived'
   readonly binding: AgentTeamWorkspaceExecutionBinding | undefined
@@ -17,6 +22,8 @@ export interface WorkspaceExecutionFacts {
   readonly noticeStop: string | undefined
   readonly lastReset?: AgentTeamClientSessionReset
 }
+
+type LocalFact = { readonly entry: AgentTeamMemberDiagnostic; readonly slot: AgentTeamMemberDiagnosticSlot }
 
 export function projectWorkspaceExecution(facts: WorkspaceExecutionFacts): AgentTeamClientExecutionStatus {
   const status = projectExecution(facts)
@@ -58,16 +65,20 @@ function projectExecution(facts: WorkspaceExecutionFacts): AgentTeamClientExecut
       ? Object.freeze({ workspaceId: facts.workspaceId, started, availability: 'unavailable' as const, presence: 'unavailable' as const })
       : Object.freeze({ workspaceId: facts.workspaceId, started, availability: 'unavailable' as const, presence: 'unavailable' as const, diagnostic })
   }
-  const local = localDiagnosticOf(facts.diagnostics)
-  const diagnostic = local ?? (facts.noticeStop === undefined
+  const local = localFactOf(facts.diagnostics)
+  const stop: LocalFact | undefined = facts.noticeStop === undefined
     ? undefined
-    : Object.freeze({ class: 'notification-stopped' as const, detail: facts.noticeStop }))
+    : { entry: Object.freeze({ class: 'notification-stopped' as const, detail: facts.noticeStop }), slot: 'notification-stopped' }
+  const diagnostic = local?.entry ?? stop?.entry
+  const all = local === undefined || stop === undefined
+    ? undefined
+    : Object.freeze([blockerOf(facts, local, 'slot'), blockerOf(facts, stop, 'projection')])
   const presence = diagnostic !== undefined && diagnostic.class !== 'notification-stopped'
     ? 'error' as const
     : facts.actualStatus === 'running' ? 'working' as const : 'available' as const
   return diagnostic === undefined
     ? Object.freeze({ workspaceId: facts.workspaceId, started, availability: 'active' as const, presence })
-    : Object.freeze({ workspaceId: facts.workspaceId, started, availability: 'active' as const, presence, diagnostic })
+    : Object.freeze({ workspaceId: facts.workspaceId, started, availability: 'active' as const, presence, diagnostic, ...(all === undefined ? {} : { diagnostics: all }) })
 }
 
 const ROLLOVER_DETAIL = 'context rollover in progress'
@@ -78,14 +89,18 @@ function globalAvailabilityOf(state: WorkspaceExecutionFacts['memberState']): Ag
   return 'unavailable'
 }
 
-function localDiagnosticOf(diagnostics: ExecutionDiagnosticSlots | undefined) {
+function blockerOf(facts: WorkspaceExecutionFacts, fact: LocalFact, origin: 'slot' | 'projection'): AgentTeamMemberBlocker {
+  return Object.freeze({ ...fact.entry, memberId: facts.memberId, workspaceId: facts.workspaceId, slot: fact.slot, origin })
+}
+
+function localFactOf(diagnostics: ExecutionDiagnosticSlots | undefined): LocalFact | undefined {
   if (diagnostics === undefined) return undefined
-  if (diagnostics.runtime !== undefined) return Object.freeze({ class: 'runtime' as const, detail: diagnostics.runtime })
-  if (diagnostics.routePause !== undefined) return diagnostics.routePause
+  if (diagnostics.runtime !== undefined) return { entry: Object.freeze({ class: 'runtime' as const, detail: diagnostics.runtime }), slot: 'runtime' }
+  if (diagnostics.routePause !== undefined) return { entry: diagnostics.routePause, slot: 'routePause' }
   // A budget stop is this address's compaction giving up, which an operator can
   // act on before a turn-level cancellation.
-  if (diagnostics.compactionBudget !== undefined) return diagnostics.compactionBudget
-  if (diagnostics.preTurnCancellation !== undefined) return diagnostics.preTurnCancellation
-  if (diagnostics.capabilityApply !== undefined) return diagnostics.capabilityApply
+  if (diagnostics.compactionBudget !== undefined) return { entry: diagnostics.compactionBudget, slot: 'compactionBudget' }
+  if (diagnostics.preTurnCancellation !== undefined) return { entry: diagnostics.preTurnCancellation, slot: 'preTurnCancellation' }
+  if (diagnostics.capabilityApply !== undefined) return { entry: diagnostics.capabilityApply, slot: 'capabilityApply' }
   return undefined
 }

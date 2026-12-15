@@ -1808,6 +1808,7 @@ export default class AgentTeam extends TypertRemoteService {
     const held = this.executionOwners.lookup(key)?.handle
     const reset = ledger.memberSessionResetOf(memberId, workspaceId)
     const projected = projectWorkspaceExecution({
+      memberId,
       workspaceId,
       memberState: ledger.getMember(memberId)?.state ?? 'inactive',
       binding,
@@ -5956,6 +5957,12 @@ export default class AgentTeam extends TypertRemoteService {
         class: 'optional-tools-apply' as const, detail: `${toolEffectFailure}${correlation}`, sessionId: handle.agent.session.id,
       }))
     }
+    // The stop explains why this Member cannot work; the other blockers only explain this attempt. Both stay, neither replaces the other.
+    if (blockers.length > 0) {
+      const standing = this.standingNotificationStop(member.memberId, handle.agent)
+      if (standing !== undefined) blockers.push(blocker({ ...key, slot: 'notification-stopped' as const, origin: 'projection' as const,
+        class: 'notification-stopped' as const, detail: standing.text, sessionId: handle.agent.session.id, ...(standing.occurredAt === undefined ? {} : { occurredAt: standing.occurredAt }) }))
+    }
     const blocking = blockers[0]
     if (blocking !== undefined) {
       const { slot: _slot, memberId: _memberId, workspaceId: _workspaceId, origin: _origin, ...diagnostic } = blocking
@@ -5970,23 +5977,30 @@ export default class AgentTeam extends TypertRemoteService {
     // automatic notice path is stopped until an explicit recovery. The typed
     // diagnostic rides the healthy row so the operator sees why the durable
     // debt is not being presented, without any new surface.
-    const originKey = this.originExecutionKeyFor(member.memberId)
-    const stop = originKey === undefined ? undefined : this.notifications.read(originKey, handle.agent)?.stop
-    const stopStages = stop === undefined ? [] : (Object.entries(stop.stages) as Array<[NotificationStopStage, NotificationStopStageDetail | undefined]>)
-      .filter(([, detail]) => detail !== undefined)
-      .map(([stage, detail]) => ({ stage, detail: detail! }))
-    const firstStage = stopStages[0]?.detail
+    const standing = this.standingNotificationStop(member.memberId, handle.agent)
     return Object.freeze({
       member, availability: 'active', presence: handle.agent.status === 'running' ? 'working' : 'available',
       capabilityState,
-      ...(stopStages.length === 0 || firstStage === undefined ? {} : { diagnostic: {
+      ...(standing === undefined ? {} : { diagnostic: {
         class: 'notification-stopped' as const,
-        detail: stopStages.map(entry => `${entry.stage}: ${entry.detail.detail}`).join(' | '),
+        detail: standing.text,
         sessionId: handle.agent.session.id,
-        ...(firstStage.occurredAt === undefined ? {} : { occurredAt: firstStage.occurredAt }),
+        ...(standing.occurredAt === undefined ? {} : { occurredAt: standing.occurredAt }),
       } }),
       ...(capabilityWarnings === undefined ? {} : { capabilityWarnings }),
     })
+  }
+
+  /** A stop that still stands, in the words the row states it in, whichever branch renders it. */
+  private standingNotificationStop(memberId: AgentTeamMemberId, agent: Agent): { readonly text: string; readonly occurredAt?: string } | undefined {
+    const key = this.originExecutionKeyFor(memberId)
+    const stop = key === undefined ? undefined : this.notifications.read(key, agent)?.stop
+    const stages = stop === undefined ? [] : (Object.entries(stop.stages) as Array<[NotificationStopStage, NotificationStopStageDetail | undefined]>)
+      .filter(([, detail]) => detail !== undefined)
+      .map(([stage, detail]) => ({ stage, detail: detail! }))
+    const first = stages[0]?.detail
+    if (first === undefined) return undefined
+    return { text: stages.map(entry => `${entry.stage}: ${entry.detail.detail}`).join(' | '), ...(first.occurredAt === undefined ? {} : { occurredAt: first.occurredAt }) }
   }
 
   private originDiagnostics(memberId: AgentTeamMemberId): ExecutionDiagnosticSlots | undefined {

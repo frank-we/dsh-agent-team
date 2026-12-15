@@ -276,6 +276,7 @@ export interface AgentTeamClientExecutionStatus {
   readonly availability: 'not-started' | 'active' | 'suspended' | 'retired' | 'discarded' | 'unavailable'
   readonly presence: 'available' | 'working' | 'error' | 'unavailable'
   readonly diagnostic?: AgentTeamMemberDiagnostic
+  readonly diagnostics?: readonly AgentTeamMemberBlocker[]
   readonly lastReset?: AgentTeamClientSessionReset
   readonly strategy?: 'resume' | 'new-session'
 }

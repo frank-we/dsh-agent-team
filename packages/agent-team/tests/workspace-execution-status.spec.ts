@@ -200,23 +200,23 @@ describe('the projection states what a Binding alone decides', () => {
   const project = (facts: Parameters<typeof projectWorkspaceExecution>[0]) => projectWorkspaceExecution(facts)
 
   it('reports a retired Binding as retired, not as a Member that never started', () => {
-    expect(project({ workspaceId: 'workspace:literal' as WorkspaceId, memberState: 'enabled', binding: binding('retired'), actualStatus: undefined, rollover: false, diagnostics: undefined, noticeStop: undefined }))
+    expect(project({ memberId: 'member:literal' as AgentTeamMemberId, workspaceId: 'workspace:literal' as WorkspaceId, memberState: 'enabled', binding: binding('retired'), actualStatus: undefined, rollover: false, diagnostics: undefined, noticeStop: undefined }))
       .toMatchObject({ started: true, availability: 'retired', presence: 'unavailable' })
   })
 
   it('reports a suspended Binding as suspended', () => {
-    expect(project({ workspaceId: 'workspace:literal' as WorkspaceId, memberState: 'enabled', binding: binding('suspended'), actualStatus: undefined, rollover: false, diagnostics: undefined, noticeStop: undefined }))
+    expect(project({ memberId: 'member:literal' as AgentTeamMemberId, workspaceId: 'workspace:literal' as WorkspaceId, memberState: 'enabled', binding: binding('suspended'), actualStatus: undefined, rollover: false, diagnostics: undefined, noticeStop: undefined }))
       .toMatchObject({ started: true, availability: 'suspended', presence: 'unavailable' })
   })
 
   it('names the swap in progress instead of an unqualified unavailable', () => {
-    const rolled = project({ workspaceId: 'workspace:literal' as WorkspaceId, memberState: 'enabled', binding: binding('active'), actualStatus: undefined, rollover: true, diagnostics: undefined, noticeStop: undefined })
+    const rolled = project({ memberId: 'member:literal' as AgentTeamMemberId, workspaceId: 'workspace:literal' as WorkspaceId, memberState: 'enabled', binding: binding('active'), actualStatus: undefined, rollover: true, diagnostics: undefined, noticeStop: undefined })
     expect(rolled).toMatchObject({ started: true, availability: 'unavailable', presence: 'unavailable' })
     expect(rolled.diagnostic).toMatchObject({ class: 'rollover' })
   })
 
   it('says nothing it cannot prove when a Binding has no live Agent and no swap', () => {
-    const bare = project({ workspaceId: 'workspace:literal' as WorkspaceId, memberState: 'enabled', binding: binding('active'), actualStatus: undefined, rollover: false, diagnostics: undefined, noticeStop: undefined })
+    const bare = project({ memberId: 'member:literal' as AgentTeamMemberId, workspaceId: 'workspace:literal' as WorkspaceId, memberState: 'enabled', binding: binding('active'), actualStatus: undefined, rollover: false, diagnostics: undefined, noticeStop: undefined })
     expect(bare).toMatchObject({ started: true, availability: 'unavailable', presence: 'unavailable' })
     expect(bare.diagnostic, 'an absent actual Agent is not a diagnosis').toBeUndefined()
   })

@@ -48,13 +48,14 @@ export function memberExecutionView(status: AgentTeamClientMemberStatus, workspa
     return { globalAvailability: status.member.state, availability: 'unavailable', presence: 'unavailable', openable: false }
   }
   const mine = status.diagnostics?.filter(blocker => blocker.workspaceId === workspaceId) ?? []
-  const diagnostic = mine[0] ?? scoped.diagnostic
+  const all: readonly AgentTeamMemberBlocker[] = mine.length > 0 ? mine : scoped.diagnostics ?? []
+  const diagnostic = all[0] ?? scoped.diagnostic
   return {
     globalAvailability: status.member.state,
     availability: scoped.availability,
     presence: scoped.presence,
     ...(diagnostic === undefined ? {} : { diagnostic }),
-    ...(mine.length > 1 ? { diagnostics: mine } : {}),
+    ...(all.length > 1 ? { diagnostics: all } : {}),
     ...(sessionId === undefined ? {} : { sessionId }),
     openable: scoped.availability === 'active' && sessionId !== undefined,
     capabilityState: status.capabilityState,
