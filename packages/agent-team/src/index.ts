@@ -1800,8 +1800,8 @@ export default class AgentTeam extends TypertRemoteService {
     return this.executionStatusFor(address.memberId, address.workspaceId).strategy === 'new-session'
   }
 
-  private compositionFailureOf(agent: Agent): AgentTeamMemberDiagnostic | undefined {
-    return this.ctx.agentPresets.composedPreset(agent.ctx) === undefined
+  private compositionFailureOf(agent: Agent | undefined): AgentTeamMemberDiagnostic | undefined {
+    return agent !== undefined && this.ctx.agentPresets.composedPreset(agent.ctx) === undefined
       ? Object.freeze({ class: 'preset-composition' as const, detail: ORPHANED_MEMBER_DIAGNOSTIC })
       : undefined
   }
@@ -5940,7 +5940,7 @@ export default class AgentTeam extends TypertRemoteService {
     const key = { memberId: member.memberId, workspaceId: capabilityKey.workspaceId }
     const blockers: AgentTeamMemberBlocker[] = []
     const blocker = (entry: AgentTeamMemberBlocker): AgentTeamMemberBlocker => Object.freeze(entry)
-    const composition = this.compositionFailureOf(handle.agent)
+    const composition = this.compositionFailureOf(this.executionHandleAt(key)?.agent)
     if (composition !== undefined) {
       blockers.push(blocker({ ...key, ...composition, slot: 'orphaned-preset', origin: 'projection' as const }))
     }

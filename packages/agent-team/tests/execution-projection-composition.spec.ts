@@ -9,10 +9,12 @@
 
 import { describe, expect, it, vi } from 'vitest'
 import AgentTeam from '../src/index.ts'
+import { WorkspaceId } from '@deepseek-ai/dsh-workspace'
 import { ScriptedAdapter, requestId, textResponse } from './helpers/member-boot.ts'
 import { realHarness } from './helpers/member-harness.ts'
 import { driveClaimRejectBarrier } from './helpers/n09-scenario.ts'
 import { projectWorkspaceExecution } from '../src/workspace-execution-status.ts'
+import type { AgentTeamMemberId } from '../src/types.ts'
 
 type HostSeam = { diagnostics: { set(key: unknown, slot: 'runtime', value: string): void } }
 
@@ -129,5 +131,45 @@ describe('#466 the execution projection answers for a lost composition', () => {
     const view = viewOf()
     expect(view.diagnostic?.class).toBe('notification-stopped')
     expect(view.strategy, 'a stopped notice path is recovered by an explicit retry').toBe('resume')
+  })
+
+  it('names a lost composition on the address that lost it, never on another address of the Member', async () => {
+    // Two live Generations for one Member is a product state: a joined Workspace gets its own
+    // Agent through the public entry. The row answers per address, so the reason it prints must
+    // belong to the Agent running there, not to the origin one it happens to hold a key for.
+    const adapter = new ScriptedAdapter()
+    adapter.enqueue(textResponse('Acknowledged.'))
+    const test = await realHarness(adapter, 'jsonl', undefined, false, 'sqlite')
+    const barrier = await driveClaimRejectBarrier(test, 'f466-two-addresses')
+    await test.teamFiber.dispose()
+    await test.ctx.plugin(AgentTeam)
+    const team = test.ctx.agentTeam as unknown as Record<string, any>
+    const origin = test.workspaceId
+    const beta = WorkspaceId('workspace:f466-beta')
+    test.workspaces.set(beta, { id: beta, path: test.checkout, attachSession: async () => {} })
+    const memberId = barrier.memberId as AgentTeamMemberId
+    await test.ctx.agentTeam.joinWorkspace({ requestId: requestId('f466-beta-join'), workspaceId: beta, memberId })
+    await test.ctx.agentTeam.recoverMember({ requestId: requestId('f466-beta-activate'), workspaceId: beta, memberId })
+    expect(team['executionHandleAt']({ memberId, workspaceId: beta })?.agent,
+      'the second address runs its own Agent').toBeDefined()
+
+    const originAgent = team['executionHandleOfMember'](memberId)?.agent
+    expect(originAgent, 'the origin address still runs its own Agent').toBeDefined()
+    // Only the origin loses its composition; the second address keeps its own.
+    test.presets.orphaned.add(originAgent.ctx)
+    // A second reason on the same address, so the row really carries the list: with a single
+    // blocker the row omits the list entirely and a wrong first reason could hide behind that.
+    const host = test.ctx.agentTeam as unknown as HostSeam
+    host.diagnostics.set({ memberId, workspaceId: origin } as never, 'runtime', 'the provider failed this turn')
+
+    const rowOf = (workspaceId: unknown) => test.ctx.agentTeam.membersForClient({ workspaceId: workspaceId as never })
+      .find(status => status.member.memberId === memberId)!
+    const originRow = rowOf(origin)
+    const betaRow = rowOf(beta)
+    expect(originRow.diagnostic?.class, 'the address that lost its composition names it').toBe('preset-composition')
+    expect(originRow.diagnostics?.length, 'and carries the list that proves the plural is on').toBeGreaterThan(1)
+    expect(betaRow.diagnostic?.class, 'the address that lost nothing answers with its own reason').toBe('runtime')
+    const betaReasons = (betaRow.diagnostics ?? [betaRow.diagnostic!]).map(entry => entry?.class)
+    expect(betaReasons, 'and never with the other address reason').not.toContain('preset-composition')
   })
 })
