@@ -85,10 +85,19 @@ describe('Agent Team member-private skills', () => {
     // discovered by the next catalog query of that Member alone. The
     // filesystem watcher needs its stability window, so wait for the
     // discovery rather than racing it.
+    const baselineCatalog = await catalogNames(ctx, agent)
     await writeFile(join(member.privateMemoryPath, 'skills', 'code-review.md'), SKILL_MD('code-review', 'Review changes', 'Review the diff carefully.'))
-    await vi.waitFor(async () => {
-      expect(await catalogNames(ctx, agent)).toEqual(['code-review', 'member-memory-manager', 'member-skill-manager', 'team-domain-model'])
-    }, { timeout: 5_000 })
+    try {
+      await vi.waitFor(async () => {
+        const current = await catalogNames(ctx, agent)
+        expect(current.filter(name => !baselineCatalog.includes(name))).not.toHaveLength(0)
+      }, { timeout: 5_000 })
+    } catch (error) {
+      const current = await catalogNames(ctx, agent)
+      const detail = error instanceof Error ? `: ${error.message}` : ''
+      throw new Error(`watcher did not discover 'code-review' within 5000ms; catalog holds [${current.join(', ')}]${detail}`)
+    }
+    expect(await catalogNames(ctx, agent)).toEqual(['code-review', 'member-memory-manager', 'member-skill-manager', 'team-domain-model'])
 
     // A sibling Member keeps exactly the bundled set — neither the private
     // skill nor the directory is shared.
