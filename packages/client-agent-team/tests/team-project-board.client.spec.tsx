@@ -345,8 +345,9 @@ describe('the Project board wears the same Task commands as the Task board', () 
     const panel2 = await openProjectBoard(b)
     fireEvent.click(within(panel2).getByRole('button', { name: '催一下' }))
     await waitFor(() => { expect(b.reply).toHaveBeenCalledTimes(2) })
-    // This Thread has no mention to address, so the template goes out without a name — the Task board's own rule.
-    expect((b.reply.mock.calls[1]![0] as { body?: string }).body).toBe('这个任务等你推进：现在到哪一步？卡在哪就直说。')
+    // The Thread has no mention to address, but the Task does have an accountable, so the sentence names
+    // it: the name follows the Task rather than the Thread. Same rule on this mount point as the Task board.
+    expect((b.reply.mock.calls[1]![0] as { body?: string }).body).toBe('@builder 这个任务等你推进：现在到哪一步？卡在哪就直说。')
     await b.runtime.dispose()
   })
 
