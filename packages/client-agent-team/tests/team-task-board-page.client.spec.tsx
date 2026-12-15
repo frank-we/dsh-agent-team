@@ -3,7 +3,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 vi.setConfig({ testTimeout: 30_000 })
 import { cleanup, fireEvent, waitFor, within } from '@testing-library/react'
 import { usePinnedBrowserLanguages } from '@deepseek-ai/dsh-client-test-runtime'
-import type { AgentTeamMemberId, AgentTeamTaskBoard, AgentTeamTaskBoardItem } from '@contexera/dsh-agent-team/types'
+import type { AgentTeamClientMemberStatus, AgentTeamMemberId, AgentTeamTaskBoard, AgentTeamTaskBoardItem } from '@contexera/dsh-agent-team/types'
+import { mentionedMemberIds } from '../src/client/team-formatters.ts'
 import { runtimeWithTeam } from './harness.tsx'
 
 usePinnedBrowserLanguages('zh-CN')
@@ -193,35 +194,161 @@ describe('Team task board page', () => {
 })
 
 describe('the board card dispatches a Task to a Member', () => {
-  it('opens a Member picker instead of the Task, then sends the dispatch template to the picked Member', async () => {
-    const b = await runtimeWithTeam({ mode: 'team', workspaceId: 'w1', initialProjects: true, seedTaskStatus: 'todo', seededMessages: [
-      { body: '实现 API 网关', occurredAt: '2026-10-14T09:00:00.000Z' },
-    ] })
+  const seed = { mode: 'team' as const, workspaceId: 'w1', initialProjects: true, seedTaskStatus: 'todo' as const, seededMessages: [
+    { body: '实现 API 网关', occurredAt: '2026-10-14T09:00:00.000Z' },
+  ] }
+  const openTheBoard = async (b: Awaited<ReturnType<typeof runtimeWithTeam>>) => {
     fireEvent.click(await b.view.findByRole('button', { name: '任务看板' }))
-    const surface = await waitFor(() => {
+    return await waitFor(() => {
       const element = b.view.container.querySelector('[data-team-task-board]')
       expect(element).toBeTruthy()
       return element as HTMLElement
     })
+  }
+  const dispatchBody = '@builder 这条任务还没人接手：请接手，并在 Thread 里认领一条方向。'
+
+  it('opens a Member picker instead of the Task, then sends one dispatch naming the picked Member', async () => {
+    const b = await runtimeWithTeam(seed)
+    const surface = await openTheBoard(b)
 
     // `open(item)` was the whole implementation: the board left and no Member was ever asked for.
     fireEvent.click(await within(surface).findByRole('button', { name: '派发' }))
     expect(b.view.container.querySelector('[data-team-task-board]')).toBe(surface)
     expect(b.view.queryByRole('heading', { name: /Task #1/ })).toBeNull()
 
-    const picker = await within(surface).findByRole('group', { name: '派给谁' })
-    fireEvent.click(await within(picker).findByRole('button', { name: 'builder' }))
+    const picker = await within(document.body).findByRole('group', { name: '派给谁' })
+    const choice = within(picker).getByRole('button', { name: 'builder' })
+    fireEvent.click(choice)
+    // A pick is not a send: nothing leaves the board until the Human confirms what they picked.
+    expect(b.reply).not.toHaveBeenCalled()
+    expect(choice.getAttribute('aria-pressed')).toBe('true')
+
+    fireEvent.click(within(picker).getByRole('button', { name: '确认派发' }))
     await waitFor(() => { expect(b.reply).toHaveBeenCalledTimes(1) })
     const request = b.reply.mock.calls[0]![0] as { threadRef?: string; body?: string }
     expect(request.threadRef).toBe('thread:1')
-    expect(request.body).toContain('@builder')
-    expect(request.body).toContain('还没人接手')
+    expect(request.body).toBe(dispatchBody)
     expect(b.runtime.ctx.teamDrafts.getSnapshot('thread:thread:1' as never)).toEqual({ draft: '' })
     // The Human ruled the state line out: the Message is the record, not a chip on the card.
     expect(within(surface).queryByText(/已派给/)).toBeNull()
     // The committed answer is the whole contract: the picker is gone and the Task's Thread level is open.
     expect(await b.view.findByRole('heading', { name: /Task #1/ })).toBeTruthy()
     expect(b.view.container.querySelector('[data-team-task-board]')).toBeNull()
+  })
+
+  it('names every picked Member in one Message, in roster order rather than click order', async () => {
+    const b = await runtimeWithTeam(seed)
+    const surface = await openTheBoard(b)
+    fireEvent.click(within(surface).getByRole('button', { name: '派发' }))
+    const picker = await within(document.body).findByRole('group', { name: '派给谁' })
+
+    // Clicked worker first on purpose: two Humans picking the same pair must produce the same sentence.
+    fireEvent.click(within(picker).getByRole('button', { name: 'worker' }))
+    fireEvent.click(within(picker).getByRole('button', { name: 'builder' }))
+    expect(within(picker).getByRole('button', { name: 'worker' }).getAttribute('aria-pressed')).toBe('true')
+    expect(within(picker).getByRole('button', { name: 'builder' }).getAttribute('aria-pressed')).toBe('true')
+    expect(b.reply).not.toHaveBeenCalled()
+
+    fireEvent.click(within(picker).getByRole('button', { name: '确认派发' }))
+    await waitFor(() => { expect(b.reply).toHaveBeenCalledTimes(1) })
+    // Two names, one Message: the roster decides the order, and the Host parses the mentions out of this body.
+    const body = (b.reply.mock.calls[0]![0] as { body?: string }).body
+    expect(body).toBe('@builder @worker 这条任务还没人接手：请接手，并在 Thread 里认领一条方向。')
+    // The body is this card's deliverable and the resolver is the shared delivery scan, so reading my
+    // sentence back through the roster is the Client-side half of "the written handle is the Member":
+    // exactly the two rows pressed, no substitute, nothing extra. Feed it one name and it narrows, which
+    // is what makes the pair above a reading rather than a constant.
+    // The fixture's member rows predate `capabilityState`, so the cast bridges that gap rather than
+    // declaring a second roster of my own that could drift from the one the board actually reads.
+    const roster = ((await b.members({ workspaceId: 'w1' })) as unknown as { value: readonly AgentTeamClientMemberStatus[] }).value
+    expect(mentionedMemberIds(body!, roster)).toEqual(['member:builder', 'member:worker'])
+    expect(mentionedMemberIds('@builder 这条任务还没人接手：请接手，并在 Thread 里认领一条方向。', roster)).toEqual(['member:builder'])
+  })
+
+  it('sends nothing with no Member picked, and keeps the confirm button honest about it', async () => {
+    const b = await runtimeWithTeam(seed)
+    const surface = await openTheBoard(b)
+    fireEvent.click(within(surface).getByRole('button', { name: '派发' }))
+    const picker = await within(document.body).findByRole('group', { name: '派给谁' })
+    const confirm = within(picker).getByRole('button', { name: '确认派发' }) as HTMLButtonElement
+
+    expect(confirm.disabled).toBe(true)
+    expect(within(picker).getByText('先勾至少一位成员，再确认派发。')).toBeTruthy()
+    fireEvent.click(confirm)
+    expect(b.reply).not.toHaveBeenCalled()
+
+    // Positive control, then the same button refuses again once the last pick is taken back.
+    fireEvent.click(within(picker).getByRole('button', { name: 'builder' }))
+    expect(confirm.disabled).toBe(false)
+    fireEvent.click(within(picker).getByRole('button', { name: 'builder' }))
+    expect(confirm.disabled).toBe(true)
+    fireEvent.click(within(picker).getByRole('button', { name: 'builder' }))
+    fireEvent.click(confirm)
+    await waitFor(() => { expect(b.reply).toHaveBeenCalledTimes(1) })
+  })
+
+  it('closes on Escape and on an outside pointer, drops the picks, and hands focus back to the trigger', async () => {
+    const b = await runtimeWithTeam(seed)
+    const surface = await openTheBoard(b)
+    const trigger = within(surface).getByRole('button', { name: '派发' })
+    expect(trigger.getAttribute('aria-expanded')).toBe('false')
+
+    for (const dismissal of ['escape', 'outside'] as const) {
+      fireEvent.click(trigger)
+      const picker = await within(document.body).findByRole('group', { name: '派给谁' })
+      fireEvent.click(within(picker).getByRole('button', { name: 'builder' }))
+      expect(within(picker).getByRole('button', { name: 'builder' }).getAttribute('aria-pressed')).toBe('true')
+      expect(trigger.getAttribute('aria-expanded')).toBe('true')
+
+      if (dismissal === 'escape') fireEvent.keyDown(document, { key: 'Escape' })
+      else fireEvent.pointerDown(document.body)
+      await waitFor(() => { expect(within(document.body).queryByRole('group', { name: '派给谁' })).toBeNull() })
+      expect(trigger.getAttribute('aria-expanded')).toBe('false')
+      // The trigger keeps the keyboard: Escape does not drop the reader onto the page body.
+      expect(document.activeElement).toBe(trigger)
+
+      // Closing drops the intent, so the next visit starts empty instead of sending the last visit's picks.
+      fireEvent.click(trigger)
+      const reopened = await within(document.body).findByRole('group', { name: '派给谁' })
+      expect(within(reopened).getByRole('button', { name: 'builder' }).getAttribute('aria-pressed')).toBe('false')
+      expect((within(reopened).getByRole('button', { name: '确认派发' }) as HTMLButtonElement).disabled).toBe(true)
+      fireEvent.keyDown(document, { key: 'Escape' })
+    }
+    expect(b.reply).not.toHaveBeenCalled()
+    expect(b.view.container.querySelector('[data-team-task-board]')).toBe(surface)
+  })
+
+  it('keeps every picker row a real button, so Tab and Space come from the platform', async () => {
+    const b = await runtimeWithTeam(seed)
+    const surface = await openTheBoard(b)
+    fireEvent.click(within(surface).getByRole('button', { name: '派发' }))
+    const picker = await within(document.body).findByRole('group', { name: '派给谁' })
+
+    const rows = [...picker.querySelectorAll('button')]
+    // Four Members plus the confirm control, all native buttons: Tab and Space come from the platform, not from a key handler.
+    expect(rows.length).toBe(5)
+    expect(rows.every(row => row.type === 'button')).toBe(true)
+    expect(rows.slice(0, 4).every(row => row.disabled === false)).toBe(true)
+    const row = within(picker).getByRole('button', { name: 'builder' })
+    row.focus()
+    expect(document.activeElement).toBe(row)
+  })
+
+  it('hangs the picker off the page as a layer instead of growing the card', async () => {
+    const b = await runtimeWithTeam(seed)
+    const surface = await openTheBoard(b)
+    const trigger = within(surface).getByRole('button', { name: '派发' })
+
+    fireEvent.click(trigger)
+    const picker = await within(document.body).findByRole('group', { name: '派给谁' })
+    // The board scrolls (and its columns scroll sideways when narrow), so a picker laid out inside the
+    // card is clipped by those ancestors and pushes the card taller — the 203x168 -> 203x378 baseline.
+    // Living directly under body is what makes the clipping impossible rather than merely unmeasured;
+    // the pixel delta itself is a real-layout reading and belongs to the browser lane.
+    expect(picker.parentElement).toBe(document.body)
+    expect(surface.contains(picker)).toBe(false)
+    // Tab leaves the trigger forward into the rows, so the menu is reachable without a key handler.
+    expect(trigger.compareDocumentPosition(picker) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
   })
 })
 
@@ -309,8 +436,11 @@ describe('a refused dispatch keeps the chosen Member', () => {
       return element as HTMLElement
     })
     fireEvent.click(within(surface).getByRole('button', { name: '派发' }))
-    const picker = await within(surface).findByRole('group', { name: '派给谁' })
+    const picker = await within(document.body).findByRole('group', { name: '派给谁' })
     const choice = within(picker).getByRole('button', { name: 'builder' })
+    const confirm = within(picker).getByRole('button', { name: '确认派发' })
+    fireEvent.click(choice)
+    expect(choice.getAttribute('aria-pressed')).toBe('true')
 
     const refusals = [
       { value: { kind: 'stale_revision', threadRef: 'thread:1', expectedRevision: 2, revision: 4 }, says: '任务刚更新过' },
@@ -318,23 +448,23 @@ describe('a refused dispatch keeps the chosen Member', () => {
     ] as const
     for (const refusal of refusals) {
       b.reply.mockImplementation((async () => ({ ok: true as const, value: refusal.value })) as never)
-      fireEvent.click(choice)
+      fireEvent.click(confirm)
       await waitFor(() => { expect(within(surface).getByRole('alert')).toBeTruthy() })
-      // A refusal names its own reason and leaves the Human where they were: same board, picker open, choice pressed.
+      // A refusal names its own reason and leaves the Human where they were: same board, popover open, picks kept.
       expect(within(surface).getByRole('alert').textContent).toContain(refusal.says)
-      expect(within(surface).getByRole('group', { name: '派给谁' })).toBeTruthy()
+      expect(within(document.body).getByRole('group', { name: '派给谁' })).toBeTruthy()
       expect(within(picker).getByRole('button', { name: 'builder' }).getAttribute('aria-pressed')).toBe('true')
       expect(b.view.queryByRole('heading', { name: /Task #1/ })).toBeNull()
     }
 
     b.reply.mockImplementation((async () => { throw new Error('carrier closed') }) as never)
-    fireEvent.click(choice)
+    fireEvent.click(confirm)
     await waitFor(() => { expect(within(surface).getByRole('alert').textContent).toContain('没连上 Host') })
-    expect(within(surface).getByRole('group', { name: '派给谁' })).toBeTruthy()
+    expect(within(document.body).getByRole('group', { name: '派给谁' })).toBeTruthy()
     expect(within(picker).getByRole('button', { name: 'builder' }).getAttribute('aria-pressed')).toBe('true')
 
     b.reply.mockImplementation((async (request: { body: string }) => ({ ok: true as const, value: { kind: 'committed', receipt: {}, message: { body: request.body }, thread: { threadRef: 'thread:1', revision: 5 }, attention: [], directMarkers: [] } })) as never)
-    fireEvent.click(choice)
+    fireEvent.click(confirm)
     await waitFor(() => { expect(b.view.queryByRole('heading', { name: /Task #1/ })).toBeTruthy() })
   })
 })
