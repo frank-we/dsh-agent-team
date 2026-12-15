@@ -1194,6 +1194,9 @@ describe('Team create dialog route pre-check', () => {
       ...b.status('member:double', 'w1', 'double', 'error', { class: 'runtime', detail: runtimeDetail }),
       // Two reasons on one address, the pause second: the row's own diagnostic names the runtime failure, so a guard
       // that reads only that one would draw the retry while the pause it cannot clear still owes.
+      // The Host names the strategy for the whole address, so a pause anywhere on the list owns the entry slot even
+      // when the row's own first reason is the runtime failure.
+      execution: { ...b.status('member:double', 'w1', 'double', 'error', { class: 'runtime', detail: runtimeDetail }).execution, strategy: 'new-session' as const },
       diagnostics: [
         { memberId: 'member:double', workspaceId: 'w1', slot: 'runtime', origin: 'slot', class: 'runtime', detail: runtimeDetail },
         { memberId: 'member:double', workspaceId: 'w1', slot: 'routePause', origin: 'slot', class: 'route-admission-paused', detail: pauseDetail, occurredAt: '2026-12-11T07:30:00.000Z' },
@@ -1223,7 +1226,7 @@ describe('Team create dialog route pre-check', () => {
     const base = b.status('member:discarded', 'w1', 'discarded', 'unavailable')
     b.members.mockImplementation(async () => ({ ok: true, value: [{
       ...base,
-      execution: { ...base.execution, availability: 'discarded' as const, presence: 'unavailable' as const },
+      execution: { ...base.execution, availability: 'discarded' as const, presence: 'unavailable' as const, strategy: 'new-session' as const },
     } as never] }))
     b.publishWorkspaceUpdate()
     fireEvent.click(b.view.getByRole('button', { name: '团队' }))
@@ -1251,7 +1254,7 @@ describe('Team create dialog route pre-check', () => {
       ...base,
       // A discarded binding is a terminal fact about this address: the row reports it, and the only entry that can ever
       // put the Member back to work is a fresh session — the retry answers nothing here.
-      execution: { ...base.execution, availability: 'discarded' as const, presence: 'unavailable' as const },
+      execution: { ...base.execution, availability: 'discarded' as const, presence: 'unavailable' as const, strategy: 'new-session' as const },
       // The fixture types one address's availability as the two the healthy rows use; a discarded binding is the third
       // word the projection really sends, so this cell states it rather than widening the shared fixture.
     } as never] }))
@@ -1297,7 +1300,8 @@ describe('Team create dialog route pre-check', () => {
     b.members.mockImplementation(async () => ({ ok: true, value: [{
       ...base,
       // Two projections carry the same fact; a row whose Session row is discarded must not fall back to the retry just
-      // because the address-level projection has not caught up.
+      // because the address-level projection has not caught up. The Host names the strategy for that read.
+      execution: { ...base.execution, strategy: 'new-session' as const },
       sessions: [{ workspaceId: 'w1', sessionId: 'session:half', state: 'discarded' as const, started: false }],
     } as never] }))
     b.publishWorkspaceUpdate()

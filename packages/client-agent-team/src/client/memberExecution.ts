@@ -25,6 +25,7 @@ export interface MemberExecutionView {
    */
   readonly capabilityState?: AgentTeamClientMemberStatus['capabilityState']
   readonly lastReset?: AgentTeamClientExecutionStatus['lastReset']
+  readonly strategy?: AgentTeamClientExecutionStatus['strategy']
 }
 
 /**
@@ -58,6 +59,7 @@ export function memberExecutionView(status: AgentTeamClientMemberStatus, workspa
     openable: scoped.availability === 'active' && sessionId !== undefined,
     capabilityState: status.capabilityState,
     ...(scoped.lastReset === undefined ? {} : { lastReset: scoped.lastReset }),
+    ...(scoped.strategy === undefined ? {} : { strategy: scoped.strategy }),
   }
 }
 

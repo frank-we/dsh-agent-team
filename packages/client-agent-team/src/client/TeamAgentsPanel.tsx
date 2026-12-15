@@ -835,11 +835,7 @@ function AgentRow({ workspaceId, leaveWorkspace, status, current, refreshedRoste
     || (view.availability === 'unavailable' && restartOffered(view))
   const recoveryWorkspace = workspaceNameOf?.(String(workspaceId)) ?? t('profileWorkspaceNameUnknown')
   const blockers = memberBlockers(view)
-  const pausedHere = blockers.some(blocker => blocker.class === 'route-admission-paused')
-  const discardedHere = view.availability === 'discarded'
-    || status.sessions.some(session => session.workspaceId === workspaceId && session.state === 'discarded')
-  const rolloverHere = blockers.some(blocker => blocker.class === 'rollover')
-  const resettableHere = pausedHere || discardedHere || rolloverHere
+  const resetOffered = view.strategy === 'new-session'
   const stoppedAt = blockers.map(blocker => {
     const copy = memberBlockerCopy(blocker)
     const phrase = copy === undefined ? t(formatRiskClass({ diagnostic: blocker }, t).sentenceKey, { member: status.member.handle }) : t(copy.panel)
@@ -903,9 +899,13 @@ function AgentRow({ workspaceId, leaveWorkspace, status, current, refreshedRoste
           </Fragment>)}
         </div>
         <div className={css.executionRecoveryActions} data-recovery-actions>
-          {resettableHere
-            ? <Button variant="outline" size="sm" onClick={() => { void startNewSession() }}>{t('executionStartNewSession')}</Button>
-            : <Button variant="outline" size="sm" onClick={() => { void recover('restart') }}>{t('executionRetry')}</Button>}
+          <Button
+            variant="outline"
+            size="sm"
+            onClick={() => { void (resetOffered ? startNewSession() : recover('restart')) }}
+          >
+            {t(resetOffered ? 'executionStartNewSession' : 'executionRetry')}
+          </Button>
         </div>
       </div>}
       {view.lastReset !== undefined && (

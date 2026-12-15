@@ -250,6 +250,11 @@ export async function runtimeWithTeam(options?: { mode?: 'team'; mainPanelId?: s
   } as never)
   // The Host projects one Session row per Workspace holding a Binding. A Member that only ever ran in its origin
   // Workspace therefore carries exactly one row; a test that needs a second Workspace's Session supplies it explicitly.
+  const heavy = new Set(['session-refused', 'session-unreadable', 'rollover', 'capability-apply', 'optional-tools-apply', 'route-admission-paused'])
+  const strategyFor = (diagnostic?: AgentTeamMemberDiagnostic, blockers?: readonly AgentTeamMemberDiagnostic[]): 'resume' | 'new-session' | undefined => {
+    if ((blockers ?? []).some(blocker => blocker.class === 'route-admission-paused')) return 'new-session'
+    return diagnostic === undefined ? undefined : heavy.has(diagnostic.class) ? 'new-session' : 'resume'
+  }
   const status = (memberId: string, workspaceId: string, handle: string, presence: 'available' | 'working' | 'error' | 'unavailable', diagnostic?: AgentTeamMemberDiagnostic) => ({
     member: {
       memberId, workspaceId, handle, description: `${handle} description`,
@@ -268,6 +273,9 @@ export async function runtimeWithTeam(options?: { mode?: 'team'; mainPanelId?: s
       availability: presence === 'unavailable' ? 'unavailable' as const : 'active' as const,
       presence,
       ...(diagnostic === undefined ? {} : { diagnostic }),
+      // The Host names the recovery this address owes; the fixture answers the same way so the row's entry keeps
+      // meaning what the Host decided rather than what a test's blockers happened to include.
+      ...(strategyFor(diagnostic) === undefined ? {} : { strategy: strategyFor(diagnostic) }),
     },
   })
   let memberRows = [

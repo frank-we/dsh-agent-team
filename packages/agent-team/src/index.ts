@@ -437,6 +437,8 @@ const ORDINARY_READ_OPERATION_KINDS: ReadonlySet<AgentTeamOperation['kind']> = n
   'team/thread-read', 'team/main-stream-read', 'team/control-read',
 ])
 
+type RecoveryStrategy = 'resume' | 'new-session' | undefined
+
 /** The failures a retry heals in place; every other one is a Session that only a fresh one can replace. */
 const RESUMABLE_FAILURES: ReadonlySet<AgentTeamMemberDiagnosticClass> = new Set<AgentTeamMemberDiagnosticClass>([
   'activation', 'preset-composition', 'runtime', 'notification-stopped', 'route-admission-paused',
@@ -1783,12 +1785,18 @@ export default class AgentTeam extends TypertRemoteService {
       })
   }
 
-  private needsFreshSessionAt(address: WorkspaceExecutionKey): boolean {
+  private recoveryStrategyAt(address: WorkspaceExecutionKey, status: AgentTeamClientExecutionStatus): RecoveryStrategy {
     const binding = this.requireLedger().executionBindingOf(address.memberId, address.workspaceId)
-    if (binding === undefined) return false
-    if (binding.state === 'discarded') return true
-    const failure = this.executionStatusFor(address.memberId, address.workspaceId).diagnostic?.class
-    return failure !== undefined && !RESUMABLE_FAILURES.has(failure)
+    if (binding === undefined || binding.state === 'suspended' || binding.state === 'retired') return undefined
+    if (binding.state === 'discarded') return 'new-session'
+    if (this.openRouteAttemptOf(address) !== undefined) return 'new-session'
+    const failure = status.diagnostic?.class
+    if (failure === undefined) return undefined
+    return RESUMABLE_FAILURES.has(failure) ? 'resume' : 'new-session'
+  }
+
+  private needsFreshSessionAt(address: WorkspaceExecutionKey): boolean {
+    return this.executionStatusFor(address.memberId, address.workspaceId).strategy === 'new-session'
   }
 
   private executionStatusFor(memberId: AgentTeamMemberId, workspaceId: WorkspaceId): AgentTeamClientExecutionStatus {
@@ -1798,7 +1806,7 @@ export default class AgentTeam extends TypertRemoteService {
     const actual = this.actualExecutionAgentAt(key)
     const held = this.executionOwners.lookup(key)?.handle
     const reset = ledger.memberSessionResetOf(memberId, workspaceId)
-    return projectWorkspaceExecution({
+    const projected = projectWorkspaceExecution({
       workspaceId,
       memberState: ledger.getMember(memberId)?.state ?? 'inactive',
       binding,
@@ -1808,6 +1816,8 @@ export default class AgentTeam extends TypertRemoteService {
       noticeStop: this.noticeStopTextOf(key),
       ...(reset === undefined ? {} : { lastReset: reset }),
     })
+    const strategy = this.recoveryStrategyAt(key, projected)
+    return strategy === undefined ? projected : Object.freeze({ ...projected, strategy })
   }
 
   private noticeStopTextOf(key: WorkspaceExecutionKey): string | undefined {

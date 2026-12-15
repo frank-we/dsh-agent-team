@@ -277,6 +277,7 @@ export interface AgentTeamClientExecutionStatus {
   readonly presence: 'available' | 'working' | 'error' | 'unavailable'
   readonly diagnostic?: AgentTeamMemberDiagnostic
   readonly lastReset?: AgentTeamClientSessionReset
+  readonly strategy?: 'resume' | 'new-session'
 }
 
 export interface AgentTeamClientMemberStatus extends Omit<AgentTeamAgentMemberStatus, 'member'> {
