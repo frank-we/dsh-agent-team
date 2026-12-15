@@ -172,6 +172,11 @@ describe('the persona has one editing seat and says where its text came from', (
     const entry = await within(area).findByRole('button', { name: zh.profilePersonalGoPersona })
     expect(within(area).queryByRole('button', { name: '编辑个人人设' })).toBeNull()
     expect(within(area).queryByRole('textbox')).toBeNull()
+    // The sentence about saving the personal config reads before this control, never after it: behind a saving button
+    // it reads as that button's outcome. Document order is the fact here, the wording is not.
+    const desiredNote = area.querySelector('[data-personal-desired-note]') as HTMLElement
+    expect(desiredNote).toBeTruthy()
+    expect(entry.compareDocumentPosition(desiredNote) & Node.DOCUMENT_POSITION_PRECEDING).toBe(Node.DOCUMENT_POSITION_PRECEDING)
     fireEvent.click(entry)
     const box = dialog.querySelector('textarea') as HTMLTextAreaElement
     // Landing on the box itself is what makes the sentence an instruction rather than a slogan.

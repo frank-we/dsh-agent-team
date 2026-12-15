@@ -98,6 +98,7 @@ export function MemberProfileSection({ service, memberId, workspaceId, workspace
       </ul>}
       <p className={css.notice} data-persona-readonly="">{`${t('profileAuthoringPersona')}: ${persona}`}</p>
       <p className={css.notice}>{t('memberPersonaReadOnly')}</p>
+      <p className={css.notice} data-personal-desired-note="">{t('profilePersonalDesiredNote')}</p>
       {onEditPersona !== undefined && <div className={css.actions}>
         <Button size="sm" variant="outline" onClick={onEditPersona}>{t('profilePersonalGoPersona')}</Button>
       </div>}
@@ -108,7 +109,6 @@ export function MemberProfileSection({ service, memberId, workspaceId, workspace
           <Button variant="outline" onClick={() => { setCreateOpen(true) }}>{t('profileGoCreate')}</Button>
         </div>
       </>}
-      <p className={css.notice}>{t('profilePersonalDesiredNote')}</p>
     </>
   }
 

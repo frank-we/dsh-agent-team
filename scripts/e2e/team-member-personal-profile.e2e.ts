@@ -154,11 +154,10 @@ it('edits one Member personal persona and leaves the shared template and the oth
   }
   await openEditor('personal-a')
   const area = editor.locator('[data-member-personal-profile]')
-  // The area names the source in words, and never by the revision id it used to print.
+  // The area names the source in words; the retired no-diff claim and any revision id stay off it (one-version refactor, 1520f9e4).
   await expect.poll(async () => (await area.textContent())?.includes('来源：这个成员原来的个人配置') ?? false,
     { timeout: 20_000 }).toBe(true)
   expect(await area.textContent()).not.toContain('profile-revision:')
-  // The retired no-diff claim and any revision id stay off this area (one-version refactor, 1520f9e4).
   expect(await area.textContent()).not.toContain('这个个人 revision 没有差异')
 
   // Read-only by design (#422 moved the editor out); the sentence below is the only way to the box the model reads.
@@ -182,6 +181,7 @@ it('edits one Member personal persona and leaves the shared template and the oth
   await expect.poll(async () => personaOf(memberA), { timeout: 30_000 }).toBe('PERSONAL_BROWSER_NEW')
   const after = await personalOf(memberA)
   if (after.kind !== 'found') throw new Error('personal profile vanished after save')
+  // Saving from that box leaves this version at 1: the personal Profile is not written from here, and this line is the only reading that says so.
   expect(after.profile.headVersion).toBe(1)
   expect(after.revisions.find(row => row.revisionId === after.profile.headRevisionId)?.config.persona).toBe('TEMPLATE_V1')
   await expect.poll(async () => (await area.textContent())?.includes('人设: TEMPLATE_V1') ?? false, { timeout: 20_000 }).toBe(true)
