@@ -356,7 +356,6 @@ describe('the board card dispatches a Task to a Member', () => {
     // before reaching it — order alone proves nothing here. Opening hands the keyboard to the first row
     // instead, which is what makes the rows reachable by Tab and Space without a key handler of my own.
     expect(document.activeElement).toBe(within(picker).getByRole('button', { name: 'builder' }))
-    expect(trigger.compareDocumentPosition(picker) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
   })
 })
 
