@@ -58,12 +58,17 @@ describe('a Member row with two blocking reasons', () => {
     // The Host's own words live behind one disclosure per reason, and the collapsed state holds none of them.
     const disclosures = [...block.querySelectorAll('[data-blocker-detail]')] as HTMLElement[]
     expect(disclosures).toHaveLength(2)
-    const firstDetail = disclosures[0]!.querySelector('button')!
-    expect(firstDetail.getAttribute('aria-expanded')).toBe('false')
-    fireEvent.click(firstDetail)
-    expect(firstDetail.getAttribute('aria-expanded')).toBe('true')
-    expect(disclosures[0]!.textContent).toContain(PRESET_DETAIL)
-    expect(disclosures[1]!.textContent).toContain(zh.technicalDetails)
+    // No button and no aria-expanded: the detail is a focusable icon, not a disclosure.
+    expect(block.querySelector('[data-blocker-detail] button')).toBeNull()
+    const tips = disclosures.map(node => node.querySelector('[role="img"]') as HTMLElement)
+    for (const tip of tips) {
+      expect(tip.getAttribute('tabindex')).toBe('0')
+      expect(tip.getAttribute('aria-label')).toBe(zh.technicalDetails)
+    }
+    fireEvent.click(tips[0]!)
+    // The bubble is portalled beside the page, so read it from the document, not from the row.
+    await waitFor(() => { expect(document.body.textContent).toContain(PRESET_DETAIL) })
+    expect(tips[0]!.getAttribute('aria-describedby')).toBeTruthy()
     expect(disclosures[1]!.textContent).not.toContain(PAUSED_DETAIL)
     // The dot is one label, so it names the first reason only — a second phrase there would be a row that speaks twice.
     const labels = b.view.getAllByRole('img')
@@ -89,10 +94,12 @@ describe('a Member row with two blocking reasons', () => {
     expect(line).toContain(zh.blockerRollover)
     expect(line).not.toContain('rollover')
     const disclosure = block.querySelector('[data-blocker-detail]') as HTMLElement
+    const tip = disclosure.querySelector('[role="img"]') as HTMLElement
+    expect(tip.getAttribute('aria-label')).toBe(zh.technicalDetails)
     expect(disclosure.textContent).not.toContain(zh.noFurtherDetail)
-    fireEvent.click(disclosure.querySelector('button')!)
-    // Opening an empty detail names the emptiness instead of drawing an empty block.
-    expect(disclosure.textContent).toContain(zh.noFurtherDetail)
+    fireEvent.click(tip)
+    // An empty detail names the emptiness instead of leaving the bubble blank.
+    await waitFor(() => { expect(document.body.textContent).toContain(zh.noFurtherDetail) })
     await b.runtime.dispose()
   })
 
@@ -129,11 +136,10 @@ describe('a Member row with two blocking reasons', () => {
     const disclosures = [...section.querySelectorAll('[data-blocker-detail]')] as HTMLElement[]
     expect(disclosures).toHaveLength(2)
     expect(disclosures[1]!.textContent).not.toContain(PAUSED_DETAIL)
-    fireEvent.click(disclosures[1]!.querySelector('button')!)
-    expect(disclosures[1]!.textContent).toContain(PAUSED_DETAIL)
-    // An empty detail says so rather than opening an empty block.
-    fireEvent.click(disclosures[0]!.querySelector('button')!)
-    expect(disclosures[0]!.textContent).toContain(PRESET_DETAIL)
+    fireEvent.click(disclosures[1]!.querySelector('[role="img"]') as HTMLElement)
+    await waitFor(() => { expect(document.body.textContent).toContain(PAUSED_DETAIL) })
+    fireEvent.click(disclosures[0]!.querySelector('[role="img"]') as HTMLElement)
+    await waitFor(() => { expect(document.body.textContent).toContain(PRESET_DETAIL) })
     await b.runtime.dispose()
   })
 })

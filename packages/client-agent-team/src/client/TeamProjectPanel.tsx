@@ -222,7 +222,7 @@ export function TeamProjectPanel({ surface, workspaceId, projectRef, threadRef, 
       unread={false}
       human={humanIdentity}
       t={t}
-      onOpen={() => { selectThread(entry.card.threadRef, projectRef, task.taskRef, task.taskNumber) }}
+      onOpen={() => { selectThread(entry.card.threadRef, projectRef, task.taskRef, task.taskNumber, { returnTo: 'project' }) }}
     />
   }
 

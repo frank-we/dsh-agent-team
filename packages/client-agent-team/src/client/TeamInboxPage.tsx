@@ -132,7 +132,7 @@ export function TeamInboxPage({ useWorkspaces, loadInbox, subscribeChanges, sele
     const { threadRef } = row.item.thread
     if (row.item.task !== undefined) {
       selectWorkspace(row.workspaceId)
-      selectThread(threadRef, row.item.projectRef, row.item.task.taskRef, row.item.taskNumber)
+      selectThread(threadRef, row.item.projectRef, row.item.task.taskRef, row.item.taskNumber, { returnTo: 'inbox' })
       return
     }
     selectDiscussion(threadRef, row.item.projectRef, { workspaceId: row.workspaceId, anchor: 'unread' })

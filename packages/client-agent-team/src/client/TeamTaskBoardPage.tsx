@@ -38,7 +38,7 @@ export function TeamTaskBoardPage({ useWorkspaces, loadTaskBoard, loadThreadHist
   }, [loadMembers, loadTaskBoard, workspaces])
   useEffect(() => { void refresh() }, [refresh])
   useEffect(() => subscribeChanges(undefined, update => { if (update.type === 'changed') void refresh() }), [refresh, subscribeChanges])
-  const open = (item: AgentTeamTaskBoardItem): void => { selectWorkspace(item.workspaceId); selectThread(item.threadRef, item.projectRef, item.task.taskRef, item.taskNumber) }
+  const open = (item: AgentTeamTaskBoardItem): void => { selectWorkspace(item.workspaceId); selectThread(item.threadRef, item.projectRef, item.task.taskRef, item.taskNumber, { returnTo: 'board' }) }
   const actions = useBoardCardActions({ items, rosters, humanMemberId, nameOf, loadThreadHistory, reply, reveal: open, t })
   const notice = error ?? actions.error
   return <main className={css.surface} data-team-task-board>

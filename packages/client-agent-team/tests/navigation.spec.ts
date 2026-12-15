@@ -340,4 +340,62 @@ describe('TeamNavigation', () => {
     expect(navigation.getSnapshot()).toEqual({ mode: 'team', workspaceId: 'workspace:two' })
   })
 
+  it('returns a Task opened from the board to the board', () => {
+    const board = new TeamNavigation()
+    board.actions().enterTeam()
+    board.actions().selectWorkspace('workspace:one' as never)
+    board.actions().selectBoard()
+    board.actions().selectThread('thread:1' as never, 'project:1' as never, 'task:1' as never, 1, { returnTo: 'board' })
+    board.actions().backToWorkspace()
+    expect(board.getSnapshot()).toEqual({ mode: 'team', workspaceId: 'workspace:one', board: true })
+  })
+
+  it('returns a Task opened from the Inbox to the Inbox', () => {
+    const inbox = new TeamNavigation()
+    inbox.actions().enterTeam()
+    inbox.actions().selectWorkspace('workspace:one' as never)
+    inbox.actions().selectInbox()
+    inbox.actions().selectThread('thread:1' as never, 'project:1' as never, 'task:1' as never, 1, { returnTo: 'inbox' })
+    inbox.actions().backToWorkspace()
+    expect(inbox.getSnapshot()).toEqual({ mode: 'team', workspaceId: 'workspace:one', inbox: true })
+  })
+
+  it('returns a Task opened from a Project board to that Project, on the tab it was opened from', () => {
+    const project = new TeamNavigation()
+    project.actions().enterTeam()
+    project.actions().selectWorkspace('workspace:one' as never)
+    project.actions().selectProject('project:1' as never)
+    project.actions().selectThread('thread:1' as never, 'project:1' as never, 'task:1' as never, 1, { returnTo: 'project', projectTab: 'board' })
+    project.actions().backToWorkspace()
+    expect(project.getSnapshot()).toEqual({ mode: 'team', workspaceId: 'workspace:one', projectRef: 'project:1', projectTab: 'board' })
+  })
+
+  it('returns a sibling Thread to its Project face, and a deep link to its Project without a conversation detour', () => {
+    const sibling = new TeamNavigation()
+    sibling.actions().enterTeam()
+    sibling.actions().selectWorkspace('workspace:one' as never)
+    sibling.actions().selectProject('project:1' as never)
+    sibling.actions().selectThread('thread:1' as never, 'project:1' as never)
+    sibling.actions().selectThread('thread:2' as never, 'project:1' as never, undefined, undefined, { returnTo: 'project' })
+    sibling.actions().backToWorkspace()
+    expect(sibling.getSnapshot()).toEqual({ mode: 'team', workspaceId: 'workspace:one', projectRef: 'project:1' })
+
+    const linked = new TeamNavigation()
+    linked.actions().enterTeam()
+    linked.actions().selectWorkspace('workspace:one' as never)
+    linked.actions().selectThread('thread:9' as never, 'project:9' as never)
+    linked.actions().backToWorkspace()
+    expect(linked.getSnapshot().mode).toBe('team')
+    expect(linked.getSnapshot()).toEqual({ mode: 'team', workspaceId: 'workspace:one', projectRef: 'project:9' })
+  })
+
+  it('remembers the Project tab the reader was on', () => {
+    const navigation = new TeamNavigation()
+    navigation.actions().enterTeam()
+    navigation.actions().selectWorkspace('workspace:one' as never)
+    navigation.actions().selectProject('project:1' as never)
+    navigation.actions().selectProjectTab('latest')
+    expect(navigation.getSnapshot().projectTab).toBe('latest')
+    expect(new TeamNavigation().getSnapshot().projectTab).toBe('latest')
+  })
 })
