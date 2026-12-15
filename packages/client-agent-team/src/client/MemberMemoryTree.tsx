@@ -1,7 +1,8 @@
 import { useEffect, useState } from 'react'
 import type { AgentTeamMemberId, AgentTeamMemberMemoryNode, AgentTeamMemberMemoryTree } from '@contexera/dsh-agent-team/types'
 import type { WorkspaceId } from '@deepseek-ai/dsh-api-workspace-controller/client'
-import { FileTypeIcon, IconChevronDownOutlineRegular, IconFolderCloseRegular, IconFolderOpenRegular } from '@deepseek-ai/dsh-client-ui-primitives'
+import { FileTypeIcon, IconChevronDownOutlineRegular, IconFolderCloseRegular, IconFolderOpenRegular, IconWarningOutlineRegular, Tooltip } from '@deepseek-ai/dsh-client-ui-primitives'
+import { IconButton } from './icon-button.tsx'
 import { MemoryPath } from './MemoryPath.tsx'
 import type { TeamSidebarProps } from './slots.ts'
 import css from './sidebar.module.css'
@@ -10,6 +11,93 @@ type MemoryBody =
   | { readonly kind: 'loading'; readonly path: string }
   | { readonly kind: 'found'; readonly path: string; readonly text: string; readonly truncated: boolean; readonly byteSize: number }
   | { readonly kind: 'refused'; readonly path: string; readonly message: string }
+
+type MemoryUnreadable = AgentTeamMemberMemoryTree['unreadable'][number]
+
+interface MemoryUnreadableView {
+  readonly self: ReadonlyMap<string, readonly MemoryUnreadable[]>
+  readonly lost: ReadonlyMap<string, readonly MemoryUnreadable[]>
+  readonly orphans: readonly MemoryUnreadable[]
+}
+
+function parentOf(path: string): string | undefined {
+  const cut = path.lastIndexOf('/')
+  return cut <= 0 ? undefined : path.slice(0, cut)
+}
+
+function viewOf(tree: AgentTeamMemberMemoryTree): MemoryUnreadableView {
+  const known = new Set<string>()
+  const walk = (nodes: readonly AgentTeamMemberMemoryNode[]): void => {
+    for (const node of nodes) {
+      known.add(node.path)
+      if (node.kind === 'dir') walk(node.children)
+    }
+  }
+  walk(tree.entries)
+  const self = new Map<string, MemoryUnreadable[]>()
+  const lost = new Map<string, MemoryUnreadable[]>()
+  const orphans: MemoryUnreadable[] = []
+  for (const record of tree.unreadable) {
+    const target = known.has(record.path) ? self : lost
+    if (target === self) {
+      target.set(record.path, [...(target.get(record.path) ?? []), record])
+      continue
+    }
+    let ancestor = parentOf(record.path)
+    while (ancestor !== undefined && !known.has(ancestor)) ancestor = parentOf(ancestor)
+    if (ancestor === undefined) {
+      orphans.push(record)
+      continue
+    }
+    lost.set(ancestor, [...(lost.get(ancestor) ?? []), record])
+  }
+  return { self, lost, orphans }
+}
+
+function reasonPhrase(t: TeamSidebarProps['t'], reason: MemoryUnreadable['reason']): string {
+  return reason === 'permission'
+    ? t('memoryUnreadableLostPermission')
+    : reason === 'not-found'
+      ? t('memoryUnreadableLostMissing')
+      : reason === 'not-directory'
+        ? t('memoryUnreadableLostNotDirectory')
+        : t('memoryUnreadableLostOther')
+}
+
+function selfSentence(t: TeamSidebarProps['t'], record: MemoryUnreadable): string {
+  if (record.kind === 'dir') {
+    return record.reason === 'permission'
+      ? t('memoryUnreadableDirPermission')
+      : record.reason === 'not-found'
+        ? t('memoryUnreadableDirMissing')
+        : record.reason === 'not-directory'
+          ? t('memoryUnreadableDirNotDirectory')
+          : t('memoryUnreadableDirOther')
+  }
+  return record.reason === 'permission'
+    ? t('memoryUnreadableFilePermission')
+    : record.reason === 'not-found'
+      ? t('memoryUnreadableFileMissing')
+      : t('memoryUnreadableFileOther')
+}
+
+function technicalFold(t: TeamSidebarProps['t'], records: readonly MemoryUnreadable[]): string {
+  const shown = records.slice(0, 3).map(record => record.code === undefined ? record.path : `${record.path} (${record.code})`)
+  const rest = records.length > 3 ? t('memoryUnreadableMore', { count: String(records.length - 3) }) : undefined
+  return [t('technicalDetails'), ...shown, ...(rest === undefined ? [] : [rest])].join(' · ')
+}
+
+export function selfTip(t: TeamSidebarProps['t'], records: readonly MemoryUnreadable[]): string {
+  return `${selfSentence(t, records[0]!)} ${technicalFold(t, records)}`
+}
+
+export function lostTip(t: TeamSidebarProps['t'], records: readonly MemoryUnreadable[]): string {
+  return `${t('memoryUnreadableLost', { count: String(records.length), reason: reasonPhrase(t, records[0]!.reason) })} ${technicalFold(t, records)}`
+}
+
+export function selfName(t: TeamSidebarProps['t'], record: MemoryUnreadable): string {
+  return record.kind === 'dir' ? t('memoryUnreadableDir') : t('memoryUnreadableFile')
+}
 
 function sizeLabel(bytes: number): string {
   if (bytes < 1024) return `${bytes} B`
@@ -99,6 +187,10 @@ export function MemberMemoryTree({ workspaceId, memberId, memberMemory, memberMe
     })
   }
 
+  const view = tree === undefined ? { self: new Map(), lost: new Map(), orphans: [] } as unknown as MemoryUnreadableView : viewOf(tree)
+  const complete = (path: string): boolean => tree === undefined
+    || !tree.unreadable.some(record => record.path === path || record.path.startsWith(`${path}/`))
+
   return (
     <div className={css.memoryPanes} data-member-memory="">
       <section className={css.memoryTreePane} aria-label={t('memberMemoryTreeLabel')} data-memory-tree-pane="">
@@ -106,11 +198,19 @@ export function MemberMemoryTree({ workspaceId, memberId, memberMemory, memberMe
           ? <p className={css.memoryNote} role="status">{t('memberMemoryUnavailable')}</p>
           : tree === undefined
             ? <p className={css.memoryNote} role="status">{t('memberMemoryLoading')}</p>
-            : tree.entries.length === 0
+            : tree.entries.length === 0 && tree.unreadable.length === 0
               ? <p className={css.memoryNote}>{t('memberMemoryEmpty')}</p>
               : <ul className={css.memoryTree}>
-                {tree.entries.map(node => (
-                  <MemoryNode key={node.path} node={node} selected={selected} expanded={expanded} onToggle={toggle} onSelect={select} t={t} />
+                {(tree.entries ?? []).map(node => (
+                  <MemoryNode key={node.path} node={node} view={view} complete={complete} selected={selected} expanded={expanded} onToggle={toggle} onSelect={select} t={t} />
+                ))}
+                {view.orphans.map(record => (
+                  <li key={record.path} className={css.memoryItem} data-member-memory-node="" data-member-memory-kind={record.kind} data-member-memory-path={record.path} data-member-memory-reserved="">
+                    <span className={css.memoryPick}>
+                      <span className={css.memoryName}>{record.path}</span>
+                    </span>
+                    <MemoryGap label={selfName(t, record)} tip={selfTip(t, [record])} />
+                  </li>
                 ))}
               </ul>}
         {tree !== undefined && tree.truncated && <p className={css.memoryNote}>{t('memberMemoryTruncated')}</p>}
@@ -139,14 +239,34 @@ export function MemberMemoryTree({ workspaceId, memberId, memberMemory, memberMe
   )
 }
 
-function MemoryNode({ node, selected, expanded, onToggle, onSelect, t }: {
+function MemoryGap({ label, tip }: {
+  readonly label: string
+  readonly tip: string
+}) {
+  return (
+    <Tooltip label={tip} openOnClick portal>
+      <IconButton label={label} data-memory-unreadable="" icon={<IconWarningOutlineRegular size={14} className={css.memoryUnreadable} />} />
+    </Tooltip>
+  )
+}
+
+function MemoryNode({ node, view, complete, selected, expanded, onToggle, onSelect, t }: {
   readonly node: AgentTeamMemberMemoryNode
+  readonly view: MemoryUnreadableView
+  readonly complete: (path: string) => boolean
   readonly selected: AgentTeamMemberMemoryNode | undefined
   readonly expanded: ReadonlySet<string>
   readonly onToggle: (node: AgentTeamMemberMemoryNode) => void
   readonly onSelect: (node: AgentTeamMemberMemoryNode) => void
   readonly t: TeamSidebarProps['t']
 }) {
+  const broken = view.self.get(node.path)
+  const missing = view.lost.get(node.path)
+  const gap = broken !== undefined
+    ? <MemoryGap label={selfName(t, broken[0]!)} tip={selfTip(t, broken)} />
+    : missing !== undefined
+      ? <MemoryGap label={t('memoryUnreadableLostName')} tip={lostTip(t, missing)} />
+      : null
   if (node.kind === 'dir') {
     const open = expanded.has(node.path)
     return (
@@ -157,11 +277,11 @@ function MemoryNode({ node, selected, expanded, onToggle, onSelect, t }: {
           </span>
           <span className={css.memoryGlyph} aria-hidden="true">{open ? <IconFolderOpenRegular size={14} /> : <IconFolderCloseRegular size={14} />}</span>
           <span className={css.memoryName}>{node.name}</span>
-          <span className={css.memoryCount}>{t('memberMemoryDirCount', { count: node.children.length })}</span>
+          {gap ?? (complete(node.path) ? <span className={css.memoryCount}>{t('memberMemoryDirCount', { count: node.children.length })}</span> : null)}
         </button>
         {open && node.children.length > 0 && <ul className={css.memoryTree}>
           {node.children.map(child => (
-            <MemoryNode key={child.path} node={child} selected={selected} expanded={expanded} onToggle={onToggle} onSelect={onSelect} t={t} />
+            <MemoryNode key={child.path} node={child} view={view} complete={complete} selected={selected} expanded={expanded} onToggle={onToggle} onSelect={onSelect} t={t} />
           ))}
         </ul>}
       </li>
@@ -175,6 +295,7 @@ function MemoryNode({ node, selected, expanded, onToggle, onSelect, t }: {
           <span className={css.memoryName}>{node.name}</span>
           <span className={css.memoryTarget}>{t('memberMemoryLink', { target: node.target })}</span>
         </button>
+        {gap}
       </li>
     )
   }
@@ -184,6 +305,7 @@ function MemoryNode({ node, selected, expanded, onToggle, onSelect, t }: {
         <span className={css.memoryGlyph} aria-hidden="true"><FileTypeIcon path={node.name} size={14} /></span>
         <span className={css.memoryName}>{node.name}</span>
       </button>
+      {gap}
     </li>
   )
 }

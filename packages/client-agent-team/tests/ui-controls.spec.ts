@@ -110,7 +110,7 @@ const RADIUS_LITERALS: Readonly<Record<string, Readonly<Record<string, number>>>
 }
 
 /** Pages that compose the local icon button; adopting it edits this list rather than copying it. */
-const ICON_BUTTON_CALLERS: readonly string[] = []
+const ICON_BUTTON_CALLERS: readonly string[] = ['MemberMemoryTree.tsx']
 
 const RAW: Readonly<Record<'button' | 'expanded' | 'bare' | 'tab', RegExp>> = {
   button: /<button\b/,

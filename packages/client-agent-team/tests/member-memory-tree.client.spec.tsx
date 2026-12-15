@@ -4,7 +4,7 @@ import { cleanup, fireEvent, render, waitFor } from '@testing-library/react'
 import type { RemoteResult } from '@deepseek-ai/dsh-typert-protocol'
 import type { WorkspaceId } from '@deepseek-ai/dsh-api-workspace-controller/client'
 import type { AgentTeamMemberId, AgentTeamMemberMemoryTree } from '@contexera/dsh-agent-team/types'
-import { MemberMemoryTree } from '../src/client/MemberMemoryTree.tsx'
+import { MemberMemoryTree, lostTip, selfName, selfTip } from '../src/client/MemberMemoryTree.tsx'
 import { shownMemoryPath } from '../src/client/MemoryPath.tsx'
 import { zh } from '../src/client/locales.ts'
 
@@ -55,6 +55,12 @@ const tree: AgentTeamMemberMemoryTree = {
 function ok<T>(value: T): RemoteResult<T> { return { ok: true, value } }
 
 afterEach(cleanup)
+
+async function rowOf(view: { readonly container: HTMLElement }, path: string): Promise<HTMLElement> {
+  await waitFor(() => { expect(view.container.querySelector(`[data-member-memory-path="${path}"]`)).not.toBeNull() })
+  return view.container.querySelector(`[data-member-memory-path="${path}"]`) as HTMLElement
+}
+
 
 function bench(remote = vi.fn(async () => ok(tree))) {
   const readFile = vi.fn(async (request: { readonly path: string }) => ({ ok: true as const, value: { kind: 'found' as const, text: 'body', truncated: false, byteSize: 4, echoed: request.path } }))
@@ -163,5 +169,62 @@ describe('MemberMemoryTree: two panes, folders folded until asked', () => {
     const { view } = bench(remote)
     await waitFor(() => { expect(view.container.textContent).toContain('暂时读不到私有记忆') })
     expect(view.container.textContent).toContain('在左边点一个文件，这里显示它的内容。')
+  })
+
+  it('paints a folder it could not open, and stops claiming how many items it holds', async () => {
+    const broken = { ...tree, unreadable: [{ path: 'notes', kind: 'dir' as const, reason: 'permission' as const }] }
+    const { view } = bench(vi.fn(async () => ok(broken)))
+    const row = await rowOf(view, 'notes')
+    const gap = row.querySelector('[data-memory-unreadable]') as HTMLElement
+    expect(gap.getAttribute('aria-label')).toBe(zh.memoryUnreadableDir)
+    // Positive control: the folder that is still complete keeps its count.
+    expect(row.textContent).not.toContain(zh.memberMemoryDirCount.replace('{count}', ''))
+    const skills = view.container.querySelector('[data-member-memory-path="skills"]') as HTMLElement
+    expect(skills.textContent).toContain('0 项')
+  })
+
+  it('names a file that could not be read as a file, and keeps its raw code out of the human sentence', async () => {
+    const broken = { ...tree, unreadable: [{ path: 'memory.md', kind: 'file' as const, reason: 'permission' as const, code: 'EACCES' }] }
+    const { view } = bench(vi.fn(async () => ok(broken)))
+    const row = await rowOf(view, 'memory.md')
+    const gap = row.querySelector('[data-memory-unreadable]') as HTMLElement
+    expect(gap.getAttribute('aria-label')).toBe(zh.memoryUnreadableFile)
+    expect(gap.getAttribute('aria-label')).not.toContain('EACCES')
+    expect(selfName(t, broken.unreadable[0]!)).toBe(zh.memoryUnreadableFile)
+    const said = selfTip(t, broken.unreadable)
+    expect(said).toContain(zh.memoryUnreadableFilePermission)
+    expect(said).toContain('EACCES')
+  })
+
+  it('counts what was lost under a folder it did open, and says so on that folder', async () => {
+    const lost = { ...tree, unreadable: [{ path: 'notes/ghost.md', kind: 'file' as const, reason: 'not-found' as const }] }
+    const { view } = bench(vi.fn(async () => ok(lost)))
+    const row = await rowOf(view, 'notes')
+    const gap = row.querySelector('[data-memory-unreadable]') as HTMLElement
+    expect(gap.getAttribute('aria-label')).toBe(zh.memoryUnreadableLostName)
+    const said = lostTip(t, lost.unreadable)
+    expect(said).toContain('1')
+    expect(said).toContain(zh.memoryUnreadableLostMissing)
+  })
+
+  it('draws a row for a top-level entry the snapshot never returned, and never calls it empty', async () => {
+    const reserved = {
+      ...tree,
+      entries: tree.entries.filter(entry => entry.path !== 'notes'),
+      unreadable: [{ path: 'notes', kind: 'dir' as const, reason: 'permission' as const }],
+    }
+    const { view } = bench(vi.fn(async () => ok(reserved)))
+    const row = await rowOf(view, 'notes')
+    expect(row.getAttribute('data-member-memory-reserved')).toBe('')
+    expect(row.querySelector('button[aria-expanded]')).toBeNull()
+    expect(row.querySelector('[data-memory-unreadable]')?.getAttribute('aria-label')).toBe(zh.memoryUnreadableDir)
+    expect(view.container.textContent).not.toContain(zh.memberMemoryEmpty)
+  })
+
+  it('stays silent for a tree with nothing in it and nothing unreadable', async () => {
+    const empty = { ...tree, entries: [], unreadable: [] }
+    const { view } = bench(vi.fn(async () => ok(empty)))
+    await waitFor(() => { expect(view.container.textContent).toContain(zh.memberMemoryEmpty) })
+    expect(view.container.querySelector('[data-memory-unreadable]')).toBeNull()
   })
 })
