@@ -195,6 +195,25 @@ const originKeyOf = (w: Awaited<ReturnType<typeof boot>>): WorkspaceExecutionKey
 const call = (ctx: Context, agent: Agent, callId = 'optional-address-call') => ctx.tools.execute({ callId: ToolCallId(callId),
   name: 'optional_probe', arguments: {}, agent, signal: new AbortController().signal })
 
+/**
+ * The one failure text of a held-body start wait. It has to name the address whose
+ * body did not start and report what both addresses were seen doing: a message that
+ * only says both never reached their held body leaves the reader unable to tell
+ * which side stalled, which is the whole value of this wait.
+ */
+function startedWatcher(window: number, seen: { readonly A: boolean; readonly B: boolean },
+  expected: { readonly A: string; readonly B: string }) {
+  const deadline = Date.now() + window
+  const describe = (address: 'A' | 'B'): string =>
+    `held body start timeout after ${window}ms: waiting on ${address}; A started=${seen.A}; B started=${seen.B}; expected=${expected.A},${expected.B}`
+  return async (address: 'A' | 'B', signal: Promise<void>): Promise<void> => {
+    // An exhausted deadline must not accuse a side that already started: a resolved
+    // signal wins, and only a still-pending one races what is left of the budget.
+    await Promise.race([signal, new Promise((_, reject) =>
+      setTimeout(() => reject(new Error(describe(address))), Math.max(0, deadline - Date.now())))])
+  }
+}
+
 describe('Member optional tools per execution address', () => {
   it('installs on the exact Agent of this address and the real call runs', async () => {
     const w = await boot()
@@ -422,7 +441,11 @@ describe('Member optional tools per execution address', () => {
       expect((await call(w.harness.ctx, w.agent, 'optional-address-warm-a')).isError).toBe(false)
       expect((await call(b.second.agent.ctx, b.agent, 'optional-address-warm-b')).isError).toBe(false)
       w.calls.length = 0
-      // One legally started body per address, both still running.
+      // One legally started body per address, both still running. Their starts are
+      // spread apart on purpose: a shared deadline covering starts that began together
+      // can only be shown to work if the two do not land on the same tick. 3.6s leaves
+      // the do-not-red side 1.4s of the 5s budget; dispatching B after A's wait makes
+      // it 5.4s, past the window, so both edges of the property show.
       rowState.probeMode = 'held'
       const aSessionId = w.agent.session.id
       const bSessionId = b.agent.session.id
@@ -431,27 +454,27 @@ describe('Member optional tools per execution address', () => {
       }
       heldState.held = {
         started: sessionId => {
-          if (sessionId === aSessionId) { startedASeen = true; startedA.resolve() }
-          else if (sessionId === bSessionId) { startedBSeen = true; startedB.resolve() }
+          if (sessionId === aSessionId) { startedASeen = true; setTimeout(() => { startedA.resolve() }, 3_600) }
+          else if (sessionId === bSessionId) { startedBSeen = true; setTimeout(() => { startedB.resolve() }, 1_800) }
           else throw new Error(`held body started for unknown Agent session ${sessionId ?? '<missing>'}`)
         },
         release,
       }
+      // Both bodies are dispatched before either start is awaited, so the shared
+      // deadline covers two starts that began together instead of charging the
+      // second address for the first one's latency.
       const first = call(w.harness.ctx, w.agent, 'optional-address-call-a')
-      const startupDeadline = Date.now() + 5_000
-      const waitForStarted = async (address: 'A' | 'B', signal: Promise<void>): Promise<void> => {
-        const remaining = startupDeadline - Date.now()
-        if (remaining <= 0) throw new Error(
-          `held body start timeout after 5000ms: ${address} started=false; A started=${startedASeen}; B started=${startedBSeen}; expected=${aSessionId},${bSessionId}`)
-        await Promise.race([signal, new Promise((_, reject) =>
-          setTimeout(() => reject(new Error(
-            `held body start timeout after 5000ms: ${address} started=false; A started=${startedASeen}; B started=${startedBSeen}; expected=${aSessionId},${bSessionId}`)), remaining))])
-      }
-      await waitForStarted('A', startedA.promise)
       const second = call(b.second.agent.ctx, b.agent, 'optional-address-call-b')
-      // One shared deadline covers both address starts while both bodies remain
-      // held; the failure names the address whose body did not start.
+      const waitForStarted = startedWatcher(5_000,
+        { get A() { return startedASeen }, get B() { return startedBSeen } }, { A: aSessionId, B: bSessionId })
+      await waitForStarted('A', startedA.promise)
       await waitForStarted('B', startedB.promise)
+      // The predicate is "did every body start", not "did it start inside the window":
+      // a window that is already spent must not accuse a side that has started.
+      const spentWindow = startedWatcher(0,
+        { get A() { return startedASeen }, get B() { return startedBSeen } }, { A: aSessionId, B: bSessionId })
+      await expect(spentWindow('B', startedB.promise), 'a body that started outlives a spent window')
+        .resolves.toBeUndefined()
       const disposing = tools(w).dispose()
       let finished = false
       void disposing.then(() => { finished = true })
@@ -468,6 +491,62 @@ describe('Member optional tools per execution address', () => {
       rowState.held = { started: null, release: null }
       w.off()
     }
+  })
+
+  it('names the address whose held body never started instead of blaming both', async () => {
+    const w = await boot()
+    const startedA = Promise.withResolvers<void>()
+    const startedB = Promise.withResolvers<void>()
+    const release = Promise.withResolvers<void>()
+    let startedASeen = false
+    let startedBSeen = false
+    try {
+      await saveProbe(w.harness.ctx, w.memberId, w.agent, 1)
+      const b = await secondAddress(w)
+      // Warm the origin wrapper before the window, as the cell above does: only the
+      // body's own start belongs inside it.
+      expect((await call(w.harness.ctx, w.agent, 'optional-address-warm-a')).isError).toBe(false)
+      w.calls.length = 0
+      const aSessionId = w.agent.session.id
+      const bSessionId = b.agent.session.id
+      rowState.probeMode = 'held'
+      const heldState = rowState as unknown as {
+        held: { started: (sessionId?: string) => void; release: typeof release }
+      }
+      heldState.held = {
+        started: sessionId => {
+          if (sessionId === aSessionId) { startedASeen = true; startedA.resolve() }
+          else if (sessionId === bSessionId) { startedBSeen = true; startedB.resolve() }
+          else throw new Error(`held body started for unknown Agent session ${sessionId ?? '<missing>'}`)
+        },
+        release,
+      }
+      const waitForStarted = startedWatcher(750,
+        { get A() { return startedASeen }, get B() { return startedBSeen } }, { A: aSessionId, B: bSessionId })
+      const first = call(w.harness.ctx, w.agent, 'optional-address-only-a')
+      await waitForStarted('A', startedA.promise)
+      // Nothing calls B's address, so its body never enters the held window: this is
+      // the one-sided start, and the failure has to name it from the observation.
+      await expect(waitForStarted('B', startedB.promise))
+        .rejects.toThrow(`: waiting on B; A started=true; B started=false; expected=${aSessionId},${bSessionId}`)
+      release.resolve()
+      expect((await first).isError, 'the side that did start really ran its body').toBe(false)
+      expect(w.calls, 'and it is the only body that ran').toHaveLength(1)
+    } finally {
+      release.resolve()
+      rowState.probeMode = 'done'
+      rowState.held = { started: null, release: null }
+      w.off()
+    }
+  })
+
+  it('prints the named side from the observation, not from a literal', async () => {
+    // Formatter-level: this pins how the failure text reads the observation. Whether a
+    // spent window still passes a started side is the cell above, on the real signals.
+    const waitForStarted = startedWatcher(0, { A: true, B: true },
+      { A: 'session:optional-address-alpha', B: 'session:optional-address-beta' })
+    await expect(waitForStarted('A', new Promise<void>(() => {})))
+      .rejects.toThrow(': waiting on A; A started=true; B started=true; expected=session:optional-address-alpha,session:optional-address-beta')
   })
 
   it('does not fold the successor of another address into a waiting job', async () => {
