@@ -89,9 +89,15 @@ export function useBoardCardActions({ items, rosters, humanMemberId, nameOf, loa
     setChosen(current => { const next = new Map(current); next.delete(threadRef); return next })
   }
 
+  const accountableHandleOf = (item: AgentTeamTaskBoardItem): string | undefined => {
+    const accountable = item.task.accountable
+    if (accountable === humanMemberId) return undefined
+    const named = nameOf(accountable)
+    return named === accountable ? undefined : named
+  }
+
   const draftOf = (key: 'nudgeDraft' | 'remindDraft', item: AgentTeamTaskBoardItem): string => {
-    const target = mentions.get(item.threadRef)
-    const name = target === undefined || target === 'unreadable' ? undefined : target.names[0]
+    const name = accountableHandleOf(item)
     return name === undefined ? t(key).replace('@{name} ', '') : t(key, { name: name.replace(/^@/, '') })
   }
 

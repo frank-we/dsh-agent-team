@@ -193,6 +193,59 @@ describe('Team task board page', () => {
   })
 })
 
+describe('a nudge names the Task accountable, whoever the Thread last mentioned', () => {
+  // The Thread's last mention stays on builder for every card below, so a draft that reads the Thread
+  // instead of the Task disagrees with the Task by exactly one name — which is the defect being pinned.
+  const seeded = async (accountable: string) => {
+    const b = await runtimeWithTeam({ mode: 'team', workspaceId: 'w1', initialProjects: true, seedTaskStatus: 'todo', seededMessages: [
+      { body: '这个谁接', occurredAt: '2026-10-14T09:00:00.000Z', mentions: ['member:builder'] },
+    ] })
+    setAccountable(b, b.loadTaskBoard.getMockImplementation()! as BoardAnswer, accountable as AgentTeamMemberId)
+    const mentionFact = { kind: 'message' as const, sequence: 1, occurredAt: '2026-10-14T09:00:00.000Z', mentions: ['member:builder'],
+      message: { messageRef: 'message:1', projectRef: 'project:1', threadRef: 'thread:1', sender: 'member:human', body: '这个谁接', topLevel: true, sequence: 1, occurredAt: '2026-10-14T09:00:00.000Z' } }
+    const answerWithMention = b.loadThreadHistory.getMockImplementation()!
+    b.loadThreadHistory.mockImplementation((async (request: { taskRef?: string; threadRef?: string }) => {
+      const result = await answerWithMention(request)
+      return result.ok ? { ok: true as const, value: { ...result.value, facts: [mentionFact] } } : result
+    }) as never)
+    fireEvent.click(await b.view.findByRole('button', { name: '任务看板' }))
+    const surface = await waitFor(() => {
+      const element = b.view.container.querySelector('[data-team-task-board]')
+      expect(element).toBeTruthy()
+      return element as HTMLElement
+    })
+    return { b, surface }
+  }
+
+  it('names the accountable, not the Member the Thread last mentioned', async () => {
+    const { b, surface } = await seeded('member:worker')
+    fireEvent.click(within(surface).getByRole('button', { name: '催一下' }))
+    await waitFor(() => { expect(b.reply).toHaveBeenCalledTimes(1) })
+    expect((b.reply.mock.calls[0]![0] as { body?: string }).body).toBe('@worker 这个任务等你推进：现在到哪一步？卡在哪就直说。')
+  })
+
+  it('leaves the name off when the Human is accountable', async () => {
+    const { b, surface } = await seeded('member:human')
+    fireEvent.click(within(surface).getByRole('button', { name: '催一下' }))
+    await waitFor(() => { expect(b.reply).toHaveBeenCalledTimes(1) })
+    const body = (b.reply.mock.calls[0]![0] as { body?: string }).body
+    // Naming the owner of the Task at their own Task has no meaning, and @human resolves to the sender,
+    // whom the Host then drops — so the sentence carries no call rather than a call that cannot land.
+    expect(body).toBe('这个任务等你推进：现在到哪一步？卡在哪就直说。')
+    expect(body).not.toContain('@')
+  })
+
+  it('leaves the name off when the accountable has no handle to write', async () => {
+    const { b, surface } = await seeded('member:ghost')
+    fireEvent.click(within(surface).getByRole('button', { name: '催一下' }))
+    await waitFor(() => { expect(b.reply).toHaveBeenCalledTimes(1) })
+    const body = (b.reply.mock.calls[0]![0] as { body?: string }).body
+    // nameOf falls back to the memberId itself; pasting that would address nobody, so it is not written.
+    expect(body).toBe('这个任务等你推进：现在到哪一步？卡在哪就直说。')
+    expect(body).not.toContain('member:ghost')
+  })
+})
+
 describe('the board card dispatches a Task to a Member', () => {
   const seed = { mode: 'team' as const, workspaceId: 'w1', initialProjects: true, seedTaskStatus: 'todo' as const, seededMessages: [
     { body: '实现 API 网关', occurredAt: '2026-10-14T09:00:00.000Z' },
