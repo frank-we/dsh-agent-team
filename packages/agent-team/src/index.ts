@@ -1800,6 +1800,12 @@ export default class AgentTeam extends TypertRemoteService {
     return this.executionStatusFor(address.memberId, address.workspaceId).strategy === 'new-session'
   }
 
+  private compositionFailureOf(agent: Agent | undefined): AgentTeamMemberDiagnostic | undefined {
+    return agent !== undefined && this.ctx.agentPresets.composedPreset(agent.ctx) === undefined
+      ? Object.freeze({ class: 'preset-composition' as const, detail: ORPHANED_MEMBER_DIAGNOSTIC })
+      : undefined
+  }
+
   private executionStatusFor(memberId: AgentTeamMemberId, workspaceId: WorkspaceId): AgentTeamClientExecutionStatus {
     const key: WorkspaceExecutionKey = { memberId, workspaceId }
     const ledger = this.requireLedger()
@@ -1807,6 +1813,7 @@ export default class AgentTeam extends TypertRemoteService {
     const actual = this.actualExecutionAgentAt(key)
     const held = this.executionOwners.lookup(key)?.handle
     const reset = ledger.memberSessionResetOf(memberId, workspaceId)
+    const composition = actual === undefined ? undefined : this.compositionFailureOf(actual)
     const projected = projectWorkspaceExecution({
       workspaceId,
       memberState: ledger.getMember(memberId)?.state ?? 'inactive',
@@ -1815,9 +1822,11 @@ export default class AgentTeam extends TypertRemoteService {
       rollover: binding?.state === 'active' && actual === undefined && held !== undefined && held.agent.session.id !== binding.currentSessionId,
       diagnostics: this.diagnostics.read(key),
       noticeStop: this.noticeStopTextOf(key),
+      ...(composition === undefined ? {} : { compositionFailure: composition }),
       ...(reset === undefined ? {} : { lastReset: reset }),
     })
-    const strategy = this.recoveryStrategyAt(key, projected)
+    // A lost composition names no action: its rebuild only succeeds once the composition composes again.
+    const strategy = composition === undefined ? this.recoveryStrategyAt(key, projected) : undefined
     return strategy === undefined ? projected : Object.freeze({ ...projected, strategy })
   }
 
@@ -5931,9 +5940,9 @@ export default class AgentTeam extends TypertRemoteService {
     const key = { memberId: member.memberId, workspaceId: capabilityKey.workspaceId }
     const blockers: AgentTeamMemberBlocker[] = []
     const blocker = (entry: AgentTeamMemberBlocker): AgentTeamMemberBlocker => Object.freeze(entry)
-    if (this.ctx.agentPresets.composedPreset(handle.agent.ctx) === undefined) {
-      blockers.push(blocker({ ...key, slot: 'orphaned-preset', origin: 'projection' as const,
-        class: 'preset-composition' as const, detail: ORPHANED_MEMBER_DIAGNOSTIC }))
+    const composition = this.compositionFailureOf(this.executionHandleAt(key)?.agent)
+    if (composition !== undefined) {
+      blockers.push(blocker({ ...key, ...composition, slot: 'orphaned-preset', origin: 'projection' as const }))
     }
     if (failures?.runtime !== undefined) blockers.push(blocker({ ...key, class: 'runtime' as const, detail: failures.runtime, slot: 'runtime' as const, origin: 'slot' as const }))
     // A route pause keeps the Member runnable for its paused input: the

@@ -4,6 +4,7 @@ import type { ExecutionDiagnosticSlots } from './execution-diagnostics.ts'
 import type {
   AgentTeamClientExecutionStatus,
   AgentTeamClientSessionReset,
+  AgentTeamMemberDiagnostic,
   AgentTeamWorkspaceExecutionBinding,
 } from './types.ts'
 
@@ -15,6 +16,8 @@ export interface WorkspaceExecutionFacts {
   readonly rollover: boolean
   readonly diagnostics: ExecutionDiagnosticSlots | undefined
   readonly noticeStop: string | undefined
+  /** The reason this address cannot work although it runs, when its composition is gone. */
+  readonly compositionFailure?: AgentTeamMemberDiagnostic
   readonly lastReset?: AgentTeamClientSessionReset
 }
 
@@ -58,7 +61,7 @@ function projectExecution(facts: WorkspaceExecutionFacts): AgentTeamClientExecut
       ? Object.freeze({ workspaceId: facts.workspaceId, started, availability: 'unavailable' as const, presence: 'unavailable' as const })
       : Object.freeze({ workspaceId: facts.workspaceId, started, availability: 'unavailable' as const, presence: 'unavailable' as const, diagnostic })
   }
-  const local = localDiagnosticOf(facts.diagnostics)
+  const local = facts.compositionFailure ?? localDiagnosticOf(facts.diagnostics)
   const diagnostic = local ?? (facts.noticeStop === undefined
     ? undefined
     : Object.freeze({ class: 'notification-stopped' as const, detail: facts.noticeStop }))
