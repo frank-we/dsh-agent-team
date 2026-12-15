@@ -326,7 +326,8 @@ const openPersonalEditor = async (view: ReturnType<typeof mount146>) => {
   await waitFor(() => { expect(area.getByText(zh.profileDesiredLegacySource, { exact: true })).toBeTruthy() })
   // #422 removed the persona editor from this surface: the right column is read-only, and that zero is the contract
   // this file now holds. The write path it used to exercise lives on the Profile settings page.
-  expect(area.queryByRole('button', { name: zh.profilePersonalEdit })).toBeNull()
+  expect(area.queryByRole('button', { name: '编辑个人人设' })).toBeNull()
+  expect(area.queryByRole('button', { name: '保存个人配置' })).toBeNull()
   return area
 }
 

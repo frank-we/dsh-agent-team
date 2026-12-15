@@ -149,10 +149,35 @@ describe('the persona has one editing seat and says where its text came from', (
   it('keeps the right column read-only: no persona editor there', async () => {
     const b = await runtimeWithTeam({ mode: 'team', workspaceId: 'w1' })
     const dialog = await openMenuEntry(b, zh.editAgent)
-    expect(within(dialog).queryByRole('button', { name: zh.profilePersonalEdit })).toBeNull()
+    expect(within(dialog).queryByRole('button', { name: '编辑个人人设' })).toBeNull()
     expect(dialog.querySelectorAll('textarea[aria-label]')).toHaveLength(0)
     // Positive control: the left-seat persona box is still there.
     expect(dialog.querySelector('textarea')).not.toBeNull()
+  })
+
+  it('reaches that one box from the read-only pointer instead of growing a second editor', async () => {
+    const b = await runtimeWithTeam({ mode: 'team', workspaceId: 'w1' })
+    // The personal row is one read of `profile:<memberId>`; this answer is what puts the pointer on screen.
+    const base = b.agentProfileRevisions.getMockImplementation()!
+    const personalId = 'profile:member:builder'
+    const personalRevision = { revisionId: 'profile-revision:personal', profileId: personalId, version: 1, name: '个人版', config: { persona: 'TEMPLATE_V1' }, origin: { kind: 'member-local', memberId: 'member:builder', sourceRevisionId: 'profile-revision:shared', diff: { persona: 'TEMPLATE_V1' } } }
+    const personalProfile = { profileId: personalId, name: '个人版', headRevisionId: 'profile-revision:personal', headVersion: 1 }
+    b.agentProfileRevisions.mockImplementation((async (request: { profileId?: string }) => request.profileId === personalId
+      ? { ok: true as const, value: { kind: 'found' as const, profile: personalProfile, revisions: [personalRevision] } }
+      : await base(request)) as never)
+    const dialog = await openMenuEntry(b, zh.editAgent)
+    const right = panes(dialog).right
+    const area = right.querySelector('[data-member-personal-profile]') as HTMLElement
+    // The pointer is a control the reader can press; the pair it replaced is gone with its keys.
+    const entry = await within(area).findByRole('button', { name: zh.profilePersonalGoPersona })
+    expect(within(area).queryByRole('button', { name: '编辑个人人设' })).toBeNull()
+    expect(within(area).queryByRole('textbox')).toBeNull()
+    fireEvent.click(entry)
+    const box = dialog.querySelector('textarea') as HTMLTextAreaElement
+    // Landing on the box itself is what makes the sentence an instruction rather than a slogan.
+    expect(document.activeElement).toBe(box)
+    expect(box.disabled).toBe(false)
+    await b.runtime.dispose()
   })
 
   it('renders the four caption states from the adopted Profile answer', async () => {

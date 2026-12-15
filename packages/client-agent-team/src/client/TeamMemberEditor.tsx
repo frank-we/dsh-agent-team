@@ -233,6 +233,7 @@ export function AgentEditorDialog({ status, workspaceId, workspaceNameOf, update
   const helpId = useId()
   const [handle, setHandle] = useState(status.member.handle)
   const [description, setDescription] = useState(status.member.description)
+  const personaBoxRef = useRef<HTMLTextAreaElement | null>(null)
   const [model, setModel] = useState<AgentTeamModelSelection | undefined>(status.member.model)
   /** Whether the Human has taken the model field over; until then it follows the accepted target. */
   const [modelTouched, setModelTouched] = useState(false)
@@ -404,7 +405,7 @@ export function AgentEditorDialog({ status, workspaceId, workspaceNameOf, update
           </label>
           <label className={createCss.field}>
             <span>{t('agentDescription')}{t('optionalSuffix')}</span>
-            <textarea className={createCss.personaField} value={description} placeholder={t('agentDescriptionPlaceholder')} onChange={event => { setDescription(event.target.value); fieldSave.invalidate(); targetSave.invalidate() }} disabled={saving} />
+            <textarea className={createCss.personaField} ref={personaBoxRef} value={description} placeholder={t('agentDescriptionPlaceholder')} onChange={event => { setDescription(event.target.value); fieldSave.invalidate(); targetSave.invalidate() }} disabled={saving} />
           </label>
           <p className={css.editHint}>{t('agentPersonaHint')}<ProfileFieldHelp help={t('agentPersonaHelp')} id={`${helpId}-persona-help`} /></p>
           {personaSource !== undefined && <small className={css.editHint} data-persona-source="">{personaSource}</small>}
@@ -441,7 +442,7 @@ export function AgentEditorDialog({ status, workspaceId, workspaceNameOf, update
             {feedback !== undefined && feedback.severity === 'rejection' && <p role="alert" className={createCss.error}>{t(feedback.key)}</p>}
             {notice !== undefined && <p role="alert" className={createCss.error}>{notice}</p>}
           </div>
-          <MemberProfileSection service={memberProfiles} memberId={memberId} workspaceId={workspaceId} loadModels={loadModels} subscribeChanges={subscribeChanges} {...(workspaceNameOf === undefined ? {} : { workspaceNameOf })} t={t} />
+          <MemberProfileSection service={memberProfiles} memberId={memberId} workspaceId={workspaceId} loadModels={loadModels} subscribeChanges={subscribeChanges} onEditPersona={() => { personaBoxRef.current?.focus() }} {...(workspaceNameOf === undefined ? {} : { workspaceNameOf })} t={t} />
         </div>
       </form>
     </Modal>

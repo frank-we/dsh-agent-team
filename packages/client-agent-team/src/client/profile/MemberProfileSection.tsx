@@ -31,10 +31,11 @@ export interface MemberProfileSectionProps {
   readonly workspaceNameOf?: (workspaceId: string) => string | undefined
   readonly loadModels?: TeamSidebarProps['loadModels']
   readonly subscribeChanges?: TeamSidebarProps['subscribeChanges']
+  readonly onEditPersona?: () => void
   readonly t: TeamConversationProps['t']
 }
 
-export function MemberProfileSection({ service, memberId, workspaceId, workspaceNameOf, t, loadModels, subscribeChanges }: MemberProfileSectionProps) {
+export function MemberProfileSection({ service, memberId, workspaceId, workspaceNameOf, t, loadModels, subscribeChanges, onEditPersona }: MemberProfileSectionProps) {
   const snapshot = useSyncExternalStore(service.subscribe, service.getSnapshot, service.getSnapshot)
   /** Which profile's revision history is expanded; the rows themselves always come from the Host read. */
   const [openProfileId, setOpenProfileId] = useState<string>()
@@ -70,14 +71,13 @@ export function MemberProfileSection({ service, memberId, workspaceId, workspace
   const sharedTemplates = snapshot.profiles.kind === 'ready' ? snapshot.profiles.profiles.filter(profile => isSharedProfile(profile.profileId)) : []
 
   /**
-   * One Member's personal difference, read from the Host's own head; editing is offered only while every recorded
-   * difference is a persona one, because the narrow submission would drop anything else it did not carry.
+   * One Member's personal difference, read from the Host's own head: the recorded persona is shown read-only, and the
+   * edit happens in the box this section points to, because a narrow submission would drop every other field.
    */
   const personalArea = (read: Extract<MemberPersonalRead, { kind: 'ready' }>): ReactElement => {
     const origin = read.revision.origin
     const memberLocal = origin.kind === 'member-local' ? origin : undefined
     const difference = memberLocal === undefined ? [] : Object.entries(memberLocal.diff)
-    const canEdit = memberLocal !== undefined && difference.every(([field]) => field === 'persona')
     const persona = read.revision.config.persona
     const settledConflict = submission.kind === 'settled' && submission.outcome.kind === 'conflict'
       ? submission.outcome.headVersion
@@ -98,7 +98,10 @@ export function MemberProfileSection({ service, memberId, workspaceId, workspace
       </ul>}
       <p className={css.notice} data-persona-readonly="">{`${t('profileAuthoringPersona')}: ${persona}`}</p>
       <p className={css.notice}>{t('memberPersonaReadOnly')}</p>
-      {memberLocal !== undefined && !canEdit && <p className={css.notice}>{t('profilePersonalMixedNote')}</p>}
+      {onEditPersona !== undefined && <div className={css.actions}>
+        <Button size="sm" variant="outline" onClick={onEditPersona}>{t('profilePersonalGoPersona')}</Button>
+      </div>}
+      {memberLocal !== undefined && !difference.every(([field]) => field === 'persona') && <p className={css.notice}>{t('profilePersonalMixedNote')}</p>}
       {memberLocal === undefined && <>
         <p className={css.notice}>{t('profilePersonaEntryLegacy')}</p>
         <div className={css.actions}>

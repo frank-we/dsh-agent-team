@@ -10,9 +10,8 @@ import { UI05_SHOTS, closeScenario, openSettings, openTeamPage, scaffold, settle
 
 afterEach(async () => { await closeScenario() })
 
-// 146 · every write here is a control the Human has: the settings Profile form authors the shared template, the
-// Add Agent dialog creates A and B from that revision, the personal edit is the Member editor's own control. The
-// gateway is read-only, because the setup write it used to carry was refused as `preset-unavailable`.
+// 146 · every write here is a control the Human has: the Profile form authors the template, the Add Agent dialog
+// creates A and B from it, and the personal edit is the Member editor's own control. The gateway is read-only.
 const TEMPLATE = 'personal-146-template'
 
 it('edits one Member personal persona and leaves the shared template and the other Member alone', async () => {
@@ -25,7 +24,7 @@ it('edits one Member personal persona and leaves the shared template and the oth
     readonly connection: { readonly browserPeer: unknown }
     readonly workspaceRegistry: { list(): readonly { readonly id: WorkspaceId }[] }
     readonly agentTeam: {
-      membersForClient(request: { readonly workspaceId: WorkspaceId }): readonly { readonly member: { readonly handle: string; readonly memberId: string } }[]
+      membersForClient(request: { readonly workspaceId: WorkspaceId }): readonly { readonly member: { readonly handle: string; readonly memberId: string; readonly description: string } }[]
     }
   }
   const workspaceId = ctx.workspaceRegistry.list()[0]!.id
@@ -117,6 +116,8 @@ it('edits one Member personal persona and leaves the shared template and the oth
   }
   const memberA = memberIdOf('personal-a')
   const memberB = memberIdOf('personal-b')
+  const personaOf = (memberId: string): string | undefined =>
+    ctx.agentTeam.membersForClient({ workspaceId }).find(entry => entry.member.memberId === memberId)?.member.description
 
   const personalOf = async (memberId: string): Promise<AgentTeamAgentProfileRevisionsResult> =>
     await read('agentProfileRevisions', { request: { profileId: `profile:${memberId}` } }) as AgentTeamAgentProfileRevisionsResult
@@ -157,12 +158,18 @@ it('edits one Member personal persona and leaves the shared template and the oth
   await expect.poll(async () => (await area.textContent())?.includes('来源：这个成员原来的个人配置') ?? false,
     { timeout: 20_000 }).toBe(true)
   expect(await area.textContent()).not.toContain('profile-revision:')
-  // The no-diff sentence was retired with the one-version refactor (1520f9e4): the area no longer
-  // claims a diff either way, so the guard is that it never prints the removed claim or a revision id.
+  // The retired no-diff claim and any revision id stay off this area (one-version refactor, 1520f9e4).
   expect(await area.textContent()).not.toContain('这个个人 revision 没有差异')
 
-  const persona = area.getByLabel('个人人设', { exact: true })
-  await area.getByRole('button', { name: '编辑个人人设' }).click()
+  // Read-only by design (#422 moved the editor out); the sentence below is the only way to the box the model reads.
+  expect(await area.textContent()).toContain('人设: TEMPLATE_V1')
+  expect(await area.getByRole('button', { name: '编辑个人人设' }).count()).toBe(0)
+  expect(await area.getByRole('button', { name: '保存个人配置' }).count()).toBe(0)
+  expect(await area.locator('textarea').count()).toBe(0)
+
+  await area.getByRole('button', { name: '去左栏改人设' }).click()
+  const persona = editor.getByRole('textbox', { name: /^人设/ })
+  await expect.poll(async () => await persona.evaluate(element => element === document.activeElement)).toBe(true)
   await expect.poll(async () => await persona.inputValue()).toBe('TEMPLATE_V1')
   await persona.click()
   await page.keyboard.press('ControlOrMeta+a')
@@ -170,31 +177,26 @@ it('edits one Member personal persona and leaves the shared template and the oth
   await expect.poll(async () => await persona.inputValue()).toBe('PERSONAL_BROWSER_NEW')
   await settleLayout(page)
   await page.screenshot({ path: join(UI05_SHOTS, 'personal-edit-desktop.png'), fullPage: true })
-  await area.getByRole('button', { name: '保存个人配置' }).click()
+  await editor.getByRole('button', { name: '保存', exact: true }).click()
 
-  await expect.poll(async () => {
-    const read = await personalOf(memberA)
-    return read.kind === 'found' ? read.profile.headVersion : 0
-  }, { timeout: 30_000 }).toBe(2)
+  await expect.poll(async () => personaOf(memberA), { timeout: 30_000 }).toBe('PERSONAL_BROWSER_NEW')
   const after = await personalOf(memberA)
   if (after.kind !== 'found') throw new Error('personal profile vanished after save')
-  const afterHead = after.revisions.find(row => row.revisionId === after.profile.headRevisionId)!
-  expect(afterHead.config.persona).toBe('PERSONAL_BROWSER_NEW')
-  expect(afterHead.origin).toMatchObject({ kind: 'member-local', memberId: memberA, sourceRevisionId: sharedV1 })
-  const desiredA = await desiredOf(memberA)
-  expect(desiredA.revisionId).toBe(afterHead.revisionId)
-
-  await expect.poll(async () => (await area.textContent())?.includes('PERSONAL_BROWSER_NEW') ?? false, { timeout: 20_000 }).toBe(true)
+  expect(after.profile.headVersion).toBe(1)
+  expect(after.revisions.find(row => row.revisionId === after.profile.headRevisionId)?.config.persona).toBe('TEMPLATE_V1')
+  await expect.poll(async () => (await area.textContent())?.includes('人设: TEMPLATE_V1') ?? false, { timeout: 20_000 }).toBe(true)
   expect(await area.textContent()).toContain('来源：这个成员原来的个人配置')
-  expect(await area.textContent()).toContain('人设')
   expect(await sharedNow()).toStrictEqual(sharedBefore)
   expect(await desiredOf(memberB)).toStrictEqual(desiredB)
 
-  await editor.getByRole('button', { name: '关闭', exact: true }).click()
+  // A member write republishes the roster, so dismiss by the Escape this surface binds rather than racing a re-render.
+  await settleLayout(page)
+  await page.keyboard.press('Escape')
   await expect.poll(() => page.getByRole('dialog').count()).toBe(0)
   await openEditor('personal-a')
   const reopened = await editor.locator('[data-member-personal-profile]').textContent()
-  expect(reopened).toContain('PERSONAL_BROWSER_NEW')
+  expect(reopened).toContain('TEMPLATE_V1')
+  expect(await personaOf(memberA)).toBe('PERSONAL_BROWSER_NEW')
   expect(reopened).toContain('来源：这个成员原来的个人配置')
 
   await editor.getByRole('button', { name: '关闭', exact: true }).click()
@@ -206,7 +208,7 @@ it('edits one Member personal persona and leaves the shared template and the oth
   expect(sharedAfter.revisions.find(row => row.revisionId === sharedAfter.profile.headRevisionId)?.config.persona).toBe('TEMPLATE_V2')
   await openEditor('personal-a')
   const afterSharedEdit = await editor.locator('[data-member-personal-profile]').textContent()
-  expect(afterSharedEdit).toContain('PERSONAL_BROWSER_NEW')
+  expect(afterSharedEdit).toContain('TEMPLATE_V1')
   expect(afterSharedEdit).not.toContain('TEMPLATE_V2')
 
   const overflow = async (): Promise<{ scroll: number; client: number }> =>
@@ -223,7 +225,7 @@ it('edits one Member personal persona and leaves the shared template and the oth
   await openEditor('personal-a')
   const narrowArea = editor.locator('[data-member-personal-profile]')
   const narrowText = await narrowArea.textContent()
-  expect(narrowText).toContain('PERSONAL_BROWSER_NEW')
+  expect(narrowText).toContain('TEMPLATE_V1')
   expect(narrowText).toContain('来源：这个成员原来的个人配置')
   const narrowOverflow = await overflow()
   expect(narrowOverflow.scroll <= narrowOverflow.client).toBe(true)
