@@ -9,9 +9,9 @@ export function apply(ctx) {
     name: 'optional_probe',
     description: 'A local behavioral fixture',
     parameters: {},
-    execute: async () => {
+    execute: async (_args, exec) => {
       if (state.probeMode === 'held') {
-        state.held.started?.()
+        state.held.started?.(exec.agent?.session.id)
         await state.held.release?.promise
         state.calls.push('executed')
         return [{ type: 'text', text: 'finished' }]

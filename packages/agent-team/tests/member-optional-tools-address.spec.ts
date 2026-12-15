@@ -192,7 +192,7 @@ const mountAt = (w: Awaited<ReturnType<typeof boot>>, agent: Agent): DrainProbe 
     .find(mount => mount.agent === agent)
 const originKeyOf = (w: Awaited<ReturnType<typeof boot>>): WorkspaceExecutionKey =>
   ({ memberId: w.memberId, workspaceId: w.harness.workspaceId })
-const call = (ctx: Context, agent: Agent) => ctx.tools.execute({ callId: ToolCallId('optional-address-call'),
+const call = (ctx: Context, agent: Agent, callId = 'optional-address-call') => ctx.tools.execute({ callId: ToolCallId(callId),
   name: 'optional_probe', arguments: {}, agent, signal: new AbortController().signal })
 
 describe('Member optional tools per execution address', () => {
@@ -399,11 +399,14 @@ describe('Member optional tools per execution address', () => {
 
   it('waits for every address\'s in-flight body before dispose returns', async () => {
     const w = await boot()
-    const started = Promise.withResolvers<void>()
+    const startedA = Promise.withResolvers<void>()
+    const startedB = Promise.withResolvers<void>()
     const release = Promise.withResolvers<void>()
-    let starts = 0
+    let startedASeen = false
+    let startedBSeen = false
     try {
       await saveProbe(w.harness.ctx, w.memberId, w.agent, 1)
+      const baselineA = w.harness.ctx.tools.get('optional_probe', w.agent)
       const b = await secondAddress(w)
       expect(b.host.optionalToolExecutionOwner(b.key), 'B resolves an owner').toBeDefined()
       const baselineB = w.harness.ctx.tools.get('optional_probe', b.agent)
@@ -411,15 +414,44 @@ describe('Member optional tools per execution address', () => {
       await vi.waitFor(() => {
         expect(w.harness.ctx.tools.get('optional_probe', b.agent), 'B mounted').not.toBe(baselineB)
       }, { timeout: 3000 })
+      await vi.waitFor(() => {
+        expect(w.harness.ctx.tools.get('optional_probe', w.agent), 'A mounted').not.toBe(baselineA)
+      }, { timeout: 3000 })
+      // Warm both already-mounted wrappers before measuring the held-body window;
+      // this keeps installation convergence outside the fixed 5-second predicate.
+      expect((await call(w.harness.ctx, w.agent, 'optional-address-warm-a')).isError).toBe(false)
+      expect((await call(b.second.agent.ctx, b.agent, 'optional-address-warm-b')).isError).toBe(false)
+      w.calls.length = 0
       // One legally started body per address, both still running.
       rowState.probeMode = 'held'
-      rowState.held = { started: () => { starts += 1; if (starts === 2) started.resolve() }, release }
-      const first = call(w.harness.ctx, w.agent)
-      const second = call(b.second.agent.ctx, b.agent)
-      // Bounded: a mutation that stops one address from mounting must turn this cell
-      // red, not leave the suite waiting on a body that will never start.
-      await Promise.race([started.promise, new Promise((_, reject) =>
-        setTimeout(() => reject(new Error('both addresses never reached their held body')), 5000))])
+      const aSessionId = w.agent.session.id
+      const bSessionId = b.agent.session.id
+      const heldState = rowState as unknown as {
+        held: { started: (sessionId?: string) => void; release: typeof release }
+      }
+      heldState.held = {
+        started: sessionId => {
+          if (sessionId === aSessionId) { startedASeen = true; startedA.resolve() }
+          else if (sessionId === bSessionId) { startedBSeen = true; startedB.resolve() }
+          else throw new Error(`held body started for unknown Agent session ${sessionId ?? '<missing>'}`)
+        },
+        release,
+      }
+      const first = call(w.harness.ctx, w.agent, 'optional-address-call-a')
+      const startupDeadline = Date.now() + 5_000
+      const waitForStarted = async (address: 'A' | 'B', signal: Promise<void>): Promise<void> => {
+        const remaining = startupDeadline - Date.now()
+        if (remaining <= 0) throw new Error(
+          `held body start timeout after 5000ms: ${address} started=false; A started=${startedASeen}; B started=${startedBSeen}; expected=${aSessionId},${bSessionId}`)
+        await Promise.race([signal, new Promise((_, reject) =>
+          setTimeout(() => reject(new Error(
+            `held body start timeout after 5000ms: ${address} started=false; A started=${startedASeen}; B started=${startedBSeen}; expected=${aSessionId},${bSessionId}`)), remaining))])
+      }
+      await waitForStarted('A', startedA.promise)
+      const second = call(b.second.agent.ctx, b.agent, 'optional-address-call-b')
+      // One shared deadline covers both address starts while both bodies remain
+      // held; the failure names the address whose body did not start.
+      await waitForStarted('B', startedB.promise)
       const disposing = tools(w).dispose()
       let finished = false
       void disposing.then(() => { finished = true })
