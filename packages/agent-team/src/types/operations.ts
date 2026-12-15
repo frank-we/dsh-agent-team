@@ -409,6 +409,15 @@ export interface AgentTeamRouteAdmissionRecoveredOperation extends AgentTeamOper
   }
 }
 
+/** The user's explicit abandonment of one attempt whose effect can never be proven: a recovery, never a verdict; either an open `prepared` or `paused` attempt, never a known outcome. */
+export interface AgentTeamRouteAdmissionAbandonedOperation extends AgentTeamOperationBase {
+  readonly kind: 'team/route-admission-abandoned'
+  readonly data: {
+    readonly attempt: AgentTeamRouteAttempt
+    readonly detail: string
+  }
+}
+
 /** Host-authority write of one prepared route admission attempt. Not a Remote surface: the admission gate calls the ledger directly. */
 export interface AgentTeamHostRouteAttemptRequest {
   readonly actor: AgentTeamHostActor
@@ -466,6 +475,13 @@ export interface AgentTeamHostRouteRecoveryRequest {
   readonly actor: AgentTeamHostActor
   readonly attemptId: string
   readonly pausedSequence: number
+  readonly detail: string
+}
+
+/** Host-authority write of one attempt's explicit abandonment; it names an open `prepared` or `paused` attempt, never a known outcome. */
+export interface AgentTeamHostRouteAbandonRequest {
+  readonly actor: AgentTeamHostActor
+  readonly attemptId: string
   readonly detail: string
 }
 
@@ -960,6 +976,7 @@ export type AgentTeamOperation =
   | AgentTeamRouteAdmissionPausedOperation
   | AgentTeamRouteAdmissionCancelledOperation
   | AgentTeamRouteAdmissionRecoveredOperation
+  | AgentTeamRouteAdmissionAbandonedOperation
   | AgentTeamProjectMemberAddedOperation
   | AgentTeamProjectMemberRemovedOperation
   | AgentTeamMemberWorkspaceJoinedOperation

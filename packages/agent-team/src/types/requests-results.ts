@@ -528,6 +528,40 @@ export type AgentTeamDiscardExecutionResult =
   | { readonly kind: 'discarded'; readonly receipt: AgentTeamOperationReceipt; readonly status: AgentTeamAgentMemberStatus }
   | { readonly kind: 'rejected'; readonly reason: AgentTeamDiscardExecutionRejection }
 
+/** Human intent to give one address a fresh Session over an attempt whose outcome can never be proven; the successor is established first, so no generation runs with its block already gone. */
+export interface AgentTeamAbandonMemberSessionRequest {
+  readonly requestId: AgentTeamRequestId
+  readonly memberId: AgentTeamMemberId
+  readonly workspaceId: WorkspaceId
+}
+
+/** Why the fresh-session recovery was refused: evidence for the record, never interface text. */
+export type AgentTeamAbandonMemberSessionRejection =
+  /** A turn is still in flight here; this action never interrupts one. */
+  | 'running'
+  /** The address holds no live generation to abandon for. */
+  | 'no-binding'
+  /** The binding was already discarded: an older datum, whose recovery is its own action. */
+  | 'binding-discarded'
+  | 'member-not-enabled'
+  /** The address holds no attempt whose outcome this ledger cannot already prove. */
+  | 'no-open-attempt'
+  /** The old generation's pending input could not be discarded, so the switch was not started. */
+  | 'pending-input-uncanceled'
+  /** The successor Session could not be bound; the pause stands exactly as it did. */
+  | 'restart-refused'
+
+export type AgentTeamAbandonMemberSessionResult =
+  /** The successor is bound and the attempt is abandoned: the address can take work again. */
+  | { readonly kind: 'restarted'; readonly receipt: AgentTeamOperationReceipt; readonly status: AgentTeamAgentMemberStatus }
+  /**
+   * The successor is bound but the attempt's abandonment did not land, so the pause this
+   * address owes is still owed: the same request retries and converges, and the block a
+   * reader sees is the honest one.
+   */
+  | { readonly kind: 'unresolved'; readonly status: AgentTeamAgentMemberStatus }
+  | { readonly kind: 'rejected'; readonly reason: AgentTeamAbandonMemberSessionRejection }
+
 /** Human intent to remove one Agent Member from one Project. */
 export interface AgentTeamRemoveProjectMemberRequest {
   readonly requestId: AgentTeamRequestId

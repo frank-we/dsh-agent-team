@@ -509,11 +509,23 @@ const root = resolve(dirname(fileURLToPath(import.meta.url)), '..')
 // raise here has. The zero-slack debt named above is unchanged and still belongs to condensing
 // `scripts/e2e/team-journey.e2e.ts`, not to this change.
 // Counting, traversal, exclusions and citation rules are unchanged.
+// 2026-12-15 (#435 stage projection + #438 L4 abandoned session): two slices on one branch carry what their
+// code cannot. #435's projection states that a reader branches on the stage value and never on the English
+// `detail`, and that the fallback is a value rather than an inference — the contract the Client slice depends
+// on. #438's L4 states the write order as a safety property (the successor Session is bound first because the
+// fold aggregates attempts by Member and Workspace, so a successor still reads the pause until the
+// abandonment is durable), the two failure windows that must stay judgeable, and that the discarded address
+// answers a typed refusal rather than a silent no-op. `packages/agent-team/src` re-measures at 6231 — 6198
+// plus both slices' comments — and its row records the measured count plus the usual slack, as every earlier
+// raise here has; `scripts` re-measures at 4486 — 4478 plus this entry's own eight lines — and its row
+// records that count too. Condensing was applied first and took the branch from 6261 to 6231; the remainder
+// is the rationale the architecture rulings required to be written down, not restatement of code. Counting,
+// traversal, exclusions and citation rules are unchanged.
 const COMMENT_BUDGETS = {
-  'packages/agent-team/src': 6200,
+  'packages/agent-team/src': 6260,
   'packages/client-agent-team/src': 2020,
   'packages/tool-agent-team/src': 280,
-  'scripts': 4478,
+  'scripts': 4490,
 }
 
 const EXCLUDED_DIRECTORY = 'vendor'

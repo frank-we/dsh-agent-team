@@ -1082,6 +1082,13 @@ const routeRecovered: Op<'team/route-admission-recovered'> = {
   data: { attempt: routeAttempt, pausedSequence: 46, detail: 'operator recovery closed the pause' },
 }
 
+const routeAbandoned: Op<'team/route-admission-abandoned'> = {
+  ...opBase('operation:protocol-route-abandoned', 'agent-team:route-abandoned:attempt:protocol-1', 47, hostActor),
+  previousOperationId,
+  kind: 'team/route-admission-abandoned',
+  data: { attempt: routeAttempt, detail: 'the user abandoned this route admission attempt; its external effect can never be proven' },
+}
+
 const routePaused: Op<'team/route-admission-paused'> = {
   ...opBase('operation:protocol-route-paused', 'agent-team:route-paused:attempt:protocol-1', 46, hostActor),
   previousOperationId,
@@ -1762,6 +1769,13 @@ const protocol: Record<AgentTeamOperation['kind'], ProtocolRow> = {
     stored: routeRecovered,
     legacyShapes: [],
     retry: { replayOnly: 'a recovery closes the pause it names; the cancellation spec drives it' },
+    legacy: { normalize: 'none', repair: 'none' },
+    intent: { scopes: 'derived', inbox: 'none' },
+  },
+  'team/route-admission-abandoned': {
+    stored: routeAbandoned,
+    legacyShapes: [],
+    retry: { replayOnly: 'an abandonment resolves one open attempt under its own attempt keyed request; the abandonment spec drives it' },
     legacy: { normalize: 'none', repair: 'none' },
     intent: { scopes: 'derived', inbox: 'none' },
   },

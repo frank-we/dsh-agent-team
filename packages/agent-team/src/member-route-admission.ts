@@ -31,7 +31,7 @@ import type { PromptAssembly } from '@deepseek-ai/dsh-system-prompt'
 import { isDeepStrictEqual } from 'node:util'
 import { measureMemberInput, MEMBER_OUTPUT_RESERVE } from './member-compaction.ts'
 import type { StoredSessionReadResult } from './stored-session-reader.ts'
-import type { AgentTeamMemberId, AgentTeamModelSelection, AgentTeamReceiptRef, AgentTeamRouteAdmissionPauseStage } from './types.ts'
+import type { AgentTeamMemberId, AgentTeamModelSelection, AgentTeamOperationReceipt, AgentTeamReceiptRef, AgentTeamRouteAdmissionPauseStage } from './types.ts'
 import { committedMigrationProven, migrationTransactionOf, transactionSourceOf } from './route-migration-proof.ts'
 import type { RouteTransactionSource, RouteTransactionSourceResult } from './route-migration-proof.ts'
 
@@ -177,12 +177,17 @@ export interface MemberRouteAttemptRecords {
   readonly paused: (attempt: RouteAttemptRef, stage: RoutePauseStage, detail: string, dispatched?: boolean) => Promise<void>
   /** The cancellable end of one prepared attempt: a normal finish, never an unknown failure. */
   readonly cancelled: (attempt: RouteAttemptRef, detail: string) => Promise<void>
+  /**
+   * The user's explicit abandonment of one attempt whose outcome can never be proven; a recovery, never a
+   * verdict. It resolves to the record's receipt, because a caller reports the resolution it committed.
+   */
+  readonly abandoned: (attempt: RouteAttemptRef, detail: string) => Promise<AgentTeamOperationReceipt>
 }
 
 /** One attempt as the ledger fold currently derives it; a projection reads the fold, never the gate's memory. */
 export interface MemberRouteAttemptView {
   readonly attempt: RouteAttemptIdentity
-  readonly status: 'prepared' | 'stopped' | 'committed' | 'associated' | 'paused' | 'cancelled' | 'recovered'
+  readonly status: 'prepared' | 'stopped' | 'committed' | 'associated' | 'paused' | 'cancelled' | 'recovered' | 'abandoned'
   readonly phase: 'first' | 'same' | 'effort-only' | 'migration'
   /** Session log offset the attempt cut at; cold claims require effects after it. */
   readonly sessionCutoffSeq: number
