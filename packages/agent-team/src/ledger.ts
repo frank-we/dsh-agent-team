@@ -859,6 +859,9 @@ export function createdWhiteboard(actor: AgentTeamMemberId, define: { readonly g
   })
 }
 
+const whiteboardAsRead = (board: AgentTeamTaskWhiteboard): AgentTeamTaskWhiteboard =>
+  board.version === undefined ? Object.freeze({ ...board, version: 1 }) : board
+
 function sameWhiteboardDefinition(prior: AgentTeamTaskWhiteboard | undefined,
   define: { readonly goal: string; readonly gates: readonly string[] }): prior is AgentTeamTaskWhiteboard {
   if (prior === undefined) return false
@@ -6248,7 +6251,7 @@ export class AgentTeamLedger {
       if (operation.data.whiteboard !== undefined) {
         const shape = whiteboardDefineShape(operation.data.whiteboard.goal?.text, operation.data.whiteboard.gates.map(gate => gate.label))
         if (promoter === undefined || 'fault' in shape
-          || !isDeepStrictEqual(operation.data.whiteboard, createdWhiteboard(promoter.memberId, shape, operation.occurredAt))) throw new Error('invalid Task whiteboard on promotion')
+          || !isDeepStrictEqual(whiteboardAsRead(operation.data.whiteboard), createdWhiteboard(promoter.memberId, shape, operation.occurredAt))) throw new Error('invalid Task whiteboard on promotion')
       }
       this.addRef(refs, task.taskRef)
       this.addRef(refs, activity.activityRef)
@@ -6296,7 +6299,7 @@ export class AgentTeamLedger {
       if (operation.data.whiteboard !== undefined) {
         const shape = whiteboardDefineShape(operation.data.whiteboard.goal?.text, operation.data.whiteboard.gates.map(gate => gate.label))
         if (actor === undefined || task === undefined || 'fault' in shape
-          || !isDeepStrictEqual(operation.data.whiteboard, createdWhiteboard(actor.memberId, shape, operation.occurredAt))) throw new Error('invalid Task whiteboard on start')
+          || !isDeepStrictEqual(whiteboardAsRead(operation.data.whiteboard), createdWhiteboard(actor.memberId, shape, operation.occurredAt))) throw new Error('invalid Task whiteboard on start')
       }
       this.addRef(refs, anchor.messageRef)
       this.validateMentions(mentions, anchor, projection)
