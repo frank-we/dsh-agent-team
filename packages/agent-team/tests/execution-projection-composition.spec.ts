@@ -2,9 +2,10 @@
  * An address whose preset composition was lost still runs, so the execution
  * projection must not call it available. The failure is a fact about this
  * address, and the projection answers with the same reason the row already
- * names — while offering no action, so it must name no strategy either. The
- * second cell is the guard on that: a failure that a retry does heal in place
- * keeps its strategy, so the entry survives where it is real.
+ * names — and names the retry as well, because re-activating the address is
+ * what composes its preset again. The second cell is the guard on the shape
+ * that keeps it one entry: the attempt-level failure beside it adds no second
+ * action, and a failure a retry heals in place keeps the same word.
  */
 
 import { describe, expect, it, vi } from 'vitest'
@@ -36,7 +37,7 @@ describe('#466 the execution projection answers for a lost composition', () => {
     }
   }
 
-  it('keeps the address active, names the failure on it, and offers no strategy', async () => {
+  it('keeps the address active, names the failure on it, and keeps the retry that recomposes it', async () => {
     const { test, team, key, viewOf, rowOf } = await address('f466')
 
     // The control: an address whose composition composed answers as a working one, with no reason.
@@ -59,14 +60,14 @@ describe('#466 the execution projection answers for a lost composition', () => {
       expect(view.availability).toBe('active')
       expect(view.presence).toBe('error')
       expect(view.diagnostic?.class).toBe('preset-composition')
-      // Nothing can succeed from here, so the projection must not name an action.
-      expect(view.strategy).toBeUndefined()
+      // The retry re-activates the address, which composes its preset again: the entry is the one action that can heal it.
+      expect(view.strategy, 'a lost composition owes the retry that recomposes it').toBe('resume')
     } finally {
       for (const entry of saved) generations.set(entry[0], entry[1])
     }
   })
 
-  it('names the lost composition over the attempt that failed, and lends no entry to either', async () => {
+  it('names the lost composition over the attempt that failed, and keeps one entry for both', async () => {
     const { test, team, key, viewOf } = await address('f466-both')
     const registry = test.ctx.agentPresets as unknown as Record<string, any>
     const generations: Map<unknown, unknown> = registry['generations']
@@ -82,7 +83,7 @@ describe('#466 the execution projection answers for a lost composition', () => {
       expect(view.availability).toBe('active')
       expect(view.presence).toBe('error')
       expect(view.diagnostic?.class).toBe('preset-composition')
-      expect(view.strategy, 'the attempt-level failure lends this address no entry').toBeUndefined()
+      expect(view.strategy, 'the attempt-level failure does not add a second entry').toBe('resume')
     } finally {
       for (const entry of saved) generations.set(entry[0], entry[1])
     }

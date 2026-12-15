@@ -1788,7 +1788,7 @@ export default class AgentTeam extends TypertRemoteService {
   private recoveryStrategyAt(address: WorkspaceExecutionKey, status: AgentTeamClientExecutionStatus, stranded: boolean): RecoveryStrategy {
     const ledger = this.requireLedger()
     const binding = ledger.executionBindingOf(address.memberId, address.workspaceId)
-    if (binding === undefined) return ledger.getMember(address.memberId)?.state === 'enabled' && status.diagnostic?.class === 'activation' ? 'resume' : undefined
+    if (binding === undefined) return ledger.getMember(address.memberId)?.state === 'enabled' && status.presence === 'error' ? 'resume' : undefined
     if (binding.state === 'suspended' || binding.state === 'retired') return undefined
     if (binding.state === 'discarded') return 'new-session'
     if (status.diagnostic?.class === 'route-admission-paused') return 'new-session'
@@ -1829,9 +1829,9 @@ export default class AgentTeam extends TypertRemoteService {
       ...(composition === undefined ? {} : { compositionFailure: composition }),
       ...(reset === undefined ? {} : { lastReset: reset }),
     })
-    // A lost composition names no action; an address holding a binding with no running agent keeps the retry that reruns it.
+    // Every reason this address names carries the retry that heals it, and an address holding a binding with no running agent keeps that retry too.
     const stranded = memberState === 'enabled' && binding?.state === 'active' && actual === undefined && !rollover
-    const strategy = composition === undefined ? this.recoveryStrategyAt(key, projected, stranded) : undefined
+    const strategy = this.recoveryStrategyAt(key, projected, stranded)
     return strategy === undefined ? projected : Object.freeze({ ...projected, strategy })
   }
 
