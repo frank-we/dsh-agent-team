@@ -6,7 +6,7 @@ import type { WorkspaceId } from '@deepseek-ai/dsh-api-workspace-controller/clie
 import type { RemoteResult } from '@deepseek-ai/dsh-typert-protocol'
 import { Button } from '@deepseek-ai/dsh-client-ui-primitives'
 import type { TeamConversationProps } from './slots.ts'
-import type { TeamDiscussionAnchor } from './navigation.ts'
+import type { TeamDiscussionAnchor, TeamProjectTab } from './navigation.ts'
 import type { TeamDraftStore } from './drafts.ts'
 import { TeamMainStream } from './TeamMainStream.tsx'
 import { TeamProjectPanel } from './TeamProjectPanel.tsx'
@@ -49,6 +49,7 @@ interface TeamProjectPageProps {
   readonly promoteThread: TeamConversationProps['promoteThread']
   readonly changeAttention: TeamConversationProps['changeAttention']
   readonly selectThread: TeamConversationProps['selectThread']
+  readonly projectTab?: TeamProjectTab
   readonly selectDiscussion: TeamConversationProps['selectDiscussion']
   readonly closeDiscussion: TeamConversationProps['closeDiscussion']
   readonly selectProject: TeamConversationProps['selectProject']
@@ -93,7 +94,7 @@ function applyInboxRead(
   return new Map(result.value.items.filter(item => item.unreadCount > 0).map(item => [item.thread.threadRef, item.unreadCount]))
 }
 
-export function TeamProjectPage({ workspaceId, projectRef, humanName, humanAvatarUrl, loadProjects, loadTaskBoard, subscribeChanges, loadMembers, loadInbox, drafts, putAttachment, getAttachment, postMainMessage, startThread, readMainStream, mainStreamHistory, readThread, loadThreadHistory, threadObservations, reply, promoteThread, changeAttention, selectThread, selectDiscussion, closeDiscussion, selectProject, discussionRef, discussionAnchor, resolveTaskRefs, resolveThreadRefs, resolveMessageRefs, openMemberSession, projectLatestThreads, projectLatestThreadsState, t }: TeamProjectPageProps) {
+export function TeamProjectPage({ workspaceId, projectRef, humanName, humanAvatarUrl, loadProjects, loadTaskBoard, subscribeChanges, loadMembers, loadInbox, drafts, putAttachment, getAttachment, postMainMessage, startThread, readMainStream, mainStreamHistory, readThread, loadThreadHistory, threadObservations, reply, promoteThread, changeAttention, selectThread, selectDiscussion, closeDiscussion, selectProject, projectTab, discussionRef, discussionAnchor, resolveTaskRefs, resolveThreadRefs, resolveMessageRefs, openMemberSession, projectLatestThreads, projectLatestThreadsState, t }: TeamProjectPageProps) {
   const [view, setView] = useState<AgentTeamView>()
   const [taskBoard, setTaskBoard] = useState<AgentTeamTaskBoard>()
   const [members, setMembers] = useState<readonly AgentTeamClientMemberStatus[]>([])
@@ -108,7 +109,7 @@ export function TeamProjectPage({ workspaceId, projectRef, humanName, humanAvata
   const [finishedLimit, setFinishedLimit] = useState(FINISHED_PAGE)
   const finishedLimitRef = useRef(FINISHED_PAGE)
   const [expandingFinished, setExpandingFinished] = useState(false)
-  const [tab, setTab] = useState<'main' | 'board' | 'latest'>('main')
+  const [tab, setTab] = useState<TeamProjectTab>(projectTab ?? 'main')
   // The surface owns the panel-width variable; a drag writes it there so this page never re-renders.
   const [panelSurface, setPanelSurface] = useState<HTMLElement | null>(null)
   const mountedRef = useRef(false)
@@ -167,7 +168,7 @@ export function TeamProjectPage({ workspaceId, projectRef, humanName, humanAvata
     if (ref.startsWith('task:')) {
       const match = view?.items.find(item => item.task?.taskRef === ref)
       if (match !== undefined) {
-        selectThread(match.thread.threadRef, projectRef, match.task?.taskRef, match.taskNumber)
+        selectThread(match.thread.threadRef, projectRef, match.task?.taskRef, match.taskNumber, { returnTo: 'project', projectTab: tab })
         return
       }
       jumpToTaskThread(resolveTaskRefs, workspaceId, ref as AgentTeamTaskRef, selectThread)
@@ -183,7 +184,7 @@ export function TeamProjectPage({ workspaceId, projectRef, humanName, humanAvata
       selectDiscussion(item.card.threadRef, projectRef)
       return
     }
-    selectThread(item.card.threadRef, projectRef, task.taskRef, task.taskNumber)
+    selectThread(item.card.threadRef, projectRef, task.taskRef, task.taskNumber, { returnTo: 'project', projectTab: tab })
   }
 
   const lookupTaskRefs = hostTaskRefLookup(resolveTaskRefs, workspaceId)
@@ -217,7 +218,7 @@ export function TeamProjectPage({ workspaceId, projectRef, humanName, humanAvata
   // Promotion has no panel to restore: the discussion became the Task, so `selectThread` must drop the panel state
   // explicitly instead of treating this as a same-Project Task cover.
   const handlePanelPromoted = useCallback((taskRef: AgentTeamTaskRef): void => {
-    if (discussionRef !== undefined) selectThread(discussionRef, projectRef, taskRef, taskNumberOf(taskRef), { preserveDiscussion: false })
+    if (discussionRef !== undefined) selectThread(discussionRef, projectRef, taskRef, taskNumberOf(taskRef), { preserveDiscussion: false, returnTo: 'project', projectTab: tab })
   }, [discussionRef, projectRef, selectThread, taskNumberOf])
   // The composer the reader typed in unmounts with the switch to the board, so focus must land somewhere: the Task's own
   // new card (Enter opens it), taking the same `.boardCard:focus-visible` ring every card takes — no second focus language.
@@ -270,7 +271,7 @@ export function TeamProjectPage({ workspaceId, projectRef, humanName, humanAvata
   const boardNameOf = useCallback((memberId: AgentTeamMemberId): string => memberId === humanMemberId
     ? humanName
     : (members.find(status => status.member.memberId === memberId)?.member.handle ?? memberId), [members, humanMemberId, humanName])
-  const boardActions = useBoardCardActions({ items: boardItems, rosters: boardRosters, humanMemberId, nameOf: boardNameOf, loadThreadHistory, reply, reveal: item => { selectThread(item.threadRef, item.projectRef, item.task.taskRef, item.taskNumber) }, t })
+  const boardActions = useBoardCardActions({ items: boardItems, rosters: boardRosters, humanMemberId, nameOf: boardNameOf, loadThreadHistory, reply, reveal: item => { selectThread(item.threadRef, item.projectRef, item.task.taskRef, item.taskNumber, { returnTo: 'project', projectTab: tab }) }, t })
 
   // Only the Host knows whether a full page was a cut or the end of the history,
   // so the expand control reads its truncation signal rather than counting rows.
@@ -403,7 +404,7 @@ export function TeamProjectPage({ workspaceId, projectRef, humanName, humanAvata
               human={humanIdentity}
               humanMemberId={humanMemberId}
               t={t}
-              onOpen={() => { selectThread(item.threadRef, projectRef, item.task.taskRef, item.taskNumber) }}
+              onOpen={() => { selectThread(item.threadRef, projectRef, item.task.taskRef, item.taskNumber, { returnTo: 'project', projectTab: tab }) }}
             />
             <BoardCardActions item={item} actions={boardActions} t={t} />
           </div>)}
@@ -449,7 +450,7 @@ export function TeamProjectPage({ workspaceId, projectRef, humanName, humanAvata
         memberOf={memberOf}
         openMemberSession={openMemberSession}
         onOpenDiscussion={threadRef => { selectDiscussion(threadRef, projectRef) }}
-        onOpenTask={(threadRef, taskRef, taskNumber) => { selectThread(threadRef, projectRef, taskRef, taskNumber) }}
+        onOpenTask={(threadRef, taskRef, taskNumber) => { selectThread(threadRef, projectRef, taskRef, taskNumber, { returnTo: 'project', projectTab: tab }) }}
         onTaskStarted={handleTaskStarted}
         t={t}
       /> : <section className={css.timeline} aria-label={t('timelineLabel')}>

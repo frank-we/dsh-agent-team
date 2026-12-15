@@ -143,7 +143,7 @@ export function TeamHomePage({ workspaceId, workspaceTitle, loadProjects, loadTa
           ? <p className={css.queueEmpty}>{queueEmpty}</p>
           : <ul className={css.queueList}>
             {queueItems.map(item => <li key={item.task.taskRef}>
-              <button type="button" className={css.queueRow} onClick={() => { selectThread(item.threadRef, item.projectRef, item.task.taskRef, item.taskNumber) }}>
+              <button type="button" className={css.queueRow} onClick={() => { selectThread(item.threadRef, item.projectRef, item.task.taskRef, item.taskNumber, { returnTo: 'workspace' }) }}>
                 <span className={css.queueRowTitle}><TeamStateDot size={8} state={taskStatusDot(item.task.status)} />{`${t('taskLabel', { number: item.taskNumber })} · ${plainGist(item.subject)}`}</span>
                 <span className={css.queueRowMeta}>{`${item.projectName} · ${t(STATUS_KEYS[item.task.status])}`}</span>
               </button>

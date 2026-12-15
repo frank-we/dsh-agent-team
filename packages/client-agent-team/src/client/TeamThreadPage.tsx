@@ -16,6 +16,7 @@ import type {
 import type { WorkspaceId } from '@deepseek-ai/dsh-api-workspace-controller/client'
 import { Button, IconChevronLeftOutlineRegular, Menu, Modal, Pill, Tooltip, type MenuEntry } from '@deepseek-ai/dsh-client-ui-primitives'
 import type { TeamConversationProps } from './slots.ts'
+import type { TeamReturnFace } from './navigation.ts'
 import type { TeamDraftStore } from './drafts.ts'
 import { TeamComposer } from './TeamComposer.tsx'
 import { diagnosticText, TeamPresenceDot } from './TeamPresenceDot.tsx'
@@ -48,6 +49,7 @@ interface TeamThreadPageProps {
   readonly threadRef: AgentTeamThreadRef
   readonly taskNumber?: number
   readonly backToWorkspace: TeamConversationProps['backToWorkspace']
+  readonly returnFace?: TeamReturnFace
   readonly loadProjects: TeamConversationProps['loadProjects']
   readonly readThread: TeamConversationProps['readThread']
   readonly readTaskArtifacts: TeamConversationProps['readTaskArtifacts']
@@ -80,7 +82,7 @@ function readMeta(facts: readonly AgentTeamThreadReadFact[]): ReadonlyMap<Thread
 
 export function TeamThreadPage(props: TeamThreadPageProps) {
   const {
-    workspaceId, humanName, humanAvatarUrl, projectRef, taskRef, threadRef, taskNumber, backToWorkspace, selectProject, selectThread, selectDiscussion, resolveTaskRefs, resolveThreadRefs, openMemberSession, putAttachment,
+    workspaceId, humanName, humanAvatarUrl, projectRef, taskRef, threadRef, taskNumber, backToWorkspace, returnFace, selectProject, selectThread, selectDiscussion, resolveTaskRefs, resolveThreadRefs, openMemberSession, putAttachment,
     loadProjects, readThread, readTaskArtifacts, loadThreadHistory, threadObservations,
     subscribeChanges, loadMembers, drafts, getAttachment, reply, changeAttention, transferTask, changeTask, writeTaskWhiteboard, promoteThread, resolveMessageRefs, t,
   } = props
@@ -593,7 +595,7 @@ export function TeamThreadPage(props: TeamThreadPageProps) {
   })
   // Threads are always entered through a Project page, so a Project origin
   // returns to its timeline; a Thread restored without one returns further.
-  const backLabel = projectRef === undefined ? t('backToWorkspace') : t('backToProject')
+  const backLabel = returnFace === 'board' ? t('backToBoard') : returnFace === 'inbox' ? t('backToInbox') : projectRef === undefined ? t('backToWorkspace') : t('backToProject')
 
   // The action band's lifecycle group, decided once so the divider can ask whether that group renders:
   // a closed Task's reopen lives only in the composer-slot notice, so that state carries no group at all.

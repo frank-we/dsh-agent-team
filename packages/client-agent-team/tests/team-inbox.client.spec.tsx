@@ -494,7 +494,7 @@ describe('Team Inbox surfaces', () => {
     await b.runtime.dispose()
   })
 
-  it('opens the row Thread through selectWorkspace + selectThread, drops the unread dot, and lands Back on its Project', async () => {
+  it('opens the row Thread through selectWorkspace + selectThread, drops the unread dot, and lands Back on the Inbox it came from', async () => {
     const b = await runtimeWithTeam({ mode: 'team', workspaceId: 'w1', seededMessages: [{ body: 'Thread opener', occurredAt: '2026-09-13T03:00:00.000Z' }], remainingUnreadCounts: [0], initialProjects: true, seedThreadRef: 'thread:w2' })
     const card = await b.view.findByRole('button', { name: '收件箱' })
     await b.changeSubscriptionsReady()
@@ -512,10 +512,13 @@ describe('Team Inbox surfaces', () => {
     await waitForEntryUnread(card, 0)
     expect(JSON.parse(localStorage.getItem(STORAGE_KEY) ?? '')).toMatchObject({ mode: 'team', workspaceId: 'w2', projectRef: 'project:engineering', threadRef: 'thread:w2' })
     expect(JSON.parse(localStorage.getItem(STORAGE_KEY) ?? '')).not.toHaveProperty('inbox')
-    // Back goes to the Thread's Project, not the Inbox.
-    fireEvent.click(await b.view.findByRole('button', { name: '返回项目' }))
+    // Back returns to the face the row was opened from: this row came from the Inbox, so the Inbox comes back.
+    const back = await b.view.findByRole('button', { name: /^返回/ })
+    expect(back.textContent).toBe('返回收件箱')
+    fireEvent.click(back)
     await waitFor(() => expect(JSON.parse(localStorage.getItem(STORAGE_KEY) ?? '')).not.toHaveProperty('threadRef'))
-    expect(b.view.container.querySelector('[data-team-inbox]')).toBeNull()
+    expect(JSON.parse(localStorage.getItem(STORAGE_KEY) ?? '')).toMatchObject({ inbox: true })
+    expect(b.view.container.querySelector('[data-team-inbox]')).not.toBeNull()
     await b.runtime.dispose()
   })
 
