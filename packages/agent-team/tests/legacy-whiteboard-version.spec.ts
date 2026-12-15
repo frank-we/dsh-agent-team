@@ -61,7 +61,7 @@ async function seed() {
     projectRef, kind: 'task', body: 'Ship the importer', goal: 'Ship the importer', gates: ['it imports', 'a reviewer signed'] })
   const discussion = await ledger.startThread({ requestId: requestId('discussion'), actor: actor as never, workspaceId: alpha,
     projectRef, kind: 'discussion', body: 'Promote me' })
-  const thread = (discussion.value as { thread: { threadRef: never; revision: number } }).thread
+  const thread = (discussion.value as unknown as { thread: { threadRef: never; revision: number } }).thread
   await ledger.promoteThread({ requestId: requestId('promote'), actor: actor as never, workspaceId: alpha,
     threadRef: thread.threadRef, baseRevision: thread.revision,
     goal: 'the decision is recorded', gates: ['the Thread names the decision'] })
@@ -79,7 +79,7 @@ async function rewriteWhiteboards(table: Table, edit: (board: Record<string, unk
   expect(stored.length, 'both creation paths must have recorded a whiteboard').toBe(2)
   for (const operation of stored) {
     await table.delete(operation.operationId)
-    const board = (operation.data as { whiteboard: Record<string, unknown> }).whiteboard
+    const board = (operation.data as unknown as { whiteboard: Record<string, unknown> }).whiteboard
     await table.put(operation.operationId, { ...operation, data: { ...operation.data, whiteboard: edit(board) } } as never)
   }
 }
