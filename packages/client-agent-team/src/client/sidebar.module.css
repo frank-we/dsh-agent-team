@@ -891,29 +891,47 @@
   background: var(--dsw-alias-interactive-bg-hover);
   border-radius: 4px;
 }
+/* The read surface owns its own pane background and the rest of the pane's height, so a file reads as a sheet rather than as loose text. */
 .memoryBody {
-  margin: 4px 0 0;
-  max-height: 220px;
+  background: var(--dsw-alias-bg-module-platform);
+  border-radius: var(--dsw-radius-md);
+  flex: 1 1 auto;
+  margin: 8px 0 0;
+  min-height: 0;
   overflow: auto;
+  padding: 8px 10px;
   font-size: 12px;
   line-height: 18px;
   white-space: pre-wrap;
   word-break: break-word;
 }
+/* One line: the path yields its width, the two figures never do, so the stamp stays right-aligned at any container width. */
 .memoryMeta {
-  display: grid;
-  gap: 2px 8px;
-  grid-template-columns: auto minmax(0, 1fr);
-  margin: 6px 0 0;
-  font-size: 11px;
+  align-items: baseline;
   color: var(--dsw-alias-label-secondary);
+  display: flex;
+  flex: none;
+  font-size: 11px;
+  gap: 16px;
+  margin: 6px 0 0;
+  min-width: 0;
 }
-.memoryMeta dt {
-  color: var(--dsw-alias-label-tertiary);
+.memoryMetaPath {
+  display: flex;
+  flex: 1 1 auto;
+  justify-content: flex-end;
+  min-width: 0;
+  overflow: hidden;
 }
-.memoryMeta dd {
-  margin: 0;
-  overflow-wrap: anywhere;
+.memoryMetaPathText {
+  flex: none;
+  margin-right: auto;
+  white-space: nowrap;
+}
+.memoryMetaSize,
+.memoryMetaTime {
+  flex: none;
+  font-variant-numeric: tabular-nums;
 }
 .memoryNote {
   color: var(--dsw-alias-label-tertiary);
@@ -954,15 +972,6 @@
   font-size: 11px;
   line-height: 16px;
   margin: 0 0 4px;
-}
-.memoryContentPath {
-  flex: none;
-  font-size: 12px;
-  font-weight: 600;
-  margin: 0 0 2px;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
 }
 .memoryCount {
   color: var(--dsw-alias-label-tertiary);

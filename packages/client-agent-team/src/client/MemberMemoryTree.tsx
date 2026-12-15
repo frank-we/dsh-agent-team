@@ -2,6 +2,7 @@ import { useEffect, useState } from 'react'
 import type { AgentTeamMemberId, AgentTeamMemberMemoryNode, AgentTeamMemberMemoryTree } from '@contexera/dsh-agent-team/types'
 import type { WorkspaceId } from '@deepseek-ai/dsh-api-workspace-controller/client'
 import { FileTypeIcon, IconChevronDownOutlineRegular, IconFolderCloseRegular, IconFolderOpenRegular } from '@deepseek-ai/dsh-client-ui-primitives'
+import { MemoryPath } from './MemoryPath.tsx'
 import type { TeamSidebarProps } from './slots.ts'
 import css from './sidebar.module.css'
 
@@ -9,6 +10,21 @@ type MemoryBody =
   | { readonly kind: 'loading'; readonly path: string }
   | { readonly kind: 'found'; readonly path: string; readonly text: string; readonly truncated: boolean; readonly byteSize: number }
   | { readonly kind: 'refused'; readonly path: string; readonly message: string }
+
+function sizeLabel(bytes: number): string {
+  if (bytes < 1024) return `${bytes} B`
+  const kb = Math.round(bytes / 1024)
+  if (kb < 1024) return `${kb} KB`
+  const mb = bytes / 1024 / 1024
+  return mb < 1024 ? `${mb.toFixed(1)} MB` : `${(mb / 1024).toFixed(1)} GB`
+}
+
+function stampLabel(instant: string): string {
+  const at = new Date(instant)
+  if (Number.isNaN(at.getTime())) return '—'
+  const pad = (value: number): string => String(value).padStart(2, '0')
+  return `${at.getFullYear()}-${pad(at.getMonth() + 1)}-${pad(at.getDate())} ${pad(at.getHours())}:${pad(at.getMinutes())}`
+}
 
 export function MemberMemoryTree({ workspaceId, memberId, memberMemory, memberMemoryFile, t }: {
   readonly workspaceId: WorkspaceId
@@ -96,21 +112,16 @@ export function MemberMemoryTree({ workspaceId, memberId, memberMemory, memberMe
         {tree !== undefined && tree.truncated && <p className={css.memoryNote}>{t('memberMemoryTruncated')}</p>}
       </section>
       <section className={css.memoryContentPane} aria-label={t('memberMemoryBodyLabel')} data-memory-content-pane="">
-        <p className={css.memoryPaneLabel}>{t('memberMemoryBodyLabel')}</p>
         {selected === undefined
           ? <p className={css.memoryNote}>{t('memberMemoryBodyEmpty')}</p>
           : <>
-            <p className={css.memoryContentPath} data-member-memory-path="">{selected.path}</p>
-            <dl className={css.memoryMeta} data-member-memory-meta="">
-              <dt>{t('memberMemoryMetaPath')}</dt><dd data-member-memory-meta-path="">{selected.path}</dd>
-              <dt>{t('memberMemoryMetaKind')}</dt><dd>{t(selected.kind === 'dir' ? 'memberMemoryKindDir' : selected.kind === 'file' ? 'memberMemoryKindFile' : 'memberMemoryKindSymlink')}</dd>
-              <dt>{t('memberMemoryMetaSize')}</dt><dd data-member-memory-meta-size="">{t('memberMemoryMetaBytes', { bytes: selected.size })}</dd>
-              <dt>{t('memberMemoryMetaModified')}</dt><dd data-member-memory-meta-mtime="">{selected.mtime}</dd>
-              {selected.kind === 'symlink' && <><dt>{t('memberMemoryMetaTarget')}</dt><dd data-member-memory-meta-target="">{selected.target}</dd></>}
-            </dl>
+            <div className={css.memoryMeta} data-member-memory-meta="">
+              <MemoryPath path={selected.path} />
+              <span className={css.memoryMetaSize} data-member-memory-meta-size="">{sizeLabel(selected.size)}</span>
+              <time className={css.memoryMetaTime} data-member-memory-meta-mtime="" dateTime={selected.mtime}>{stampLabel(selected.mtime)}</time>
+            </div>
             {selected.kind === 'dir' && <p className={css.memoryNote}>{t('memberMemoryBodyEmpty')}</p>}
             {body !== undefined && body.path === selected.path && <>
-              <p className={css.memoryNote}>{t('memberMemoryBody')}</p>
               {body.kind === 'loading' && <p className={css.memoryNote} role="status">{t('memberMemoryBodyLoading')}</p>}
               {body.kind === 'refused' && <p className={css.memoryNote} role="status" data-member-memory-body-refused="">{body.message}</p>}
               {body.kind === 'found' && <>
@@ -144,13 +155,11 @@ function MemoryNode({ node, selected, expanded, onToggle, onSelect, t }: {
           <span className={css.memoryName}>{node.name}</span>
           <span className={css.memoryCount}>{t('memberMemoryDirCount', { count: node.children.length })}</span>
         </button>
-        {open && (node.children.length === 0
-          ? <p className={css.memoryNote}>{t('memberMemoryDirEmpty')}</p>
-          : <ul className={css.memoryTree}>
-            {node.children.map(child => (
-              <MemoryNode key={child.path} node={child} selected={selected} expanded={expanded} onToggle={onToggle} onSelect={onSelect} t={t} />
-            ))}
-          </ul>)}
+        {open && node.children.length > 0 && <ul className={css.memoryTree}>
+          {node.children.map(child => (
+            <MemoryNode key={child.path} node={child} selected={selected} expanded={expanded} onToggle={onToggle} onSelect={onSelect} t={t} />
+          ))}
+        </ul>}
       </li>
     )
   }

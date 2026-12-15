@@ -122,7 +122,7 @@ describe('the private memory face', () => {
     expect(memory.querySelector('[data-member-memory-body]')).toBeNull()
   })
 
-  it('shows name, path, kind, size and mtime on selection, and never file contents', async () => {
+  it('shows one metadata line on selection: path, size and local mtime, with no labels', async () => {
     const b = await runtimeWithTeam({ mode: 'team', workspaceId: 'w1' })
     const dialog = await openMenuEntry(b, zh.memberMemorySection)
     const memory = dialog.querySelector('[data-member-memory]') as HTMLElement
@@ -133,10 +133,12 @@ describe('the private memory face', () => {
       expect(element).toBeTruthy()
       return element as HTMLElement
     })
-    expect(meta.querySelector('[data-member-memory-meta-path]')?.textContent).toBe('memory.md')
-    expect(meta.querySelector('[data-member-memory-meta-size]')?.textContent).toBe('12 字节')
-    expect(meta.querySelector('[data-member-memory-meta-mtime]')?.textContent).toBe('2026-12-11T00:00:00.000Z')
-    expect(meta.textContent).toContain('文件')
+    expect(meta.querySelector('[data-member-memory-path]')?.textContent).toBe('memory.md')
+    expect(meta.querySelector('[data-member-memory-meta-size]')?.textContent).toBe('12 B')
+    expect(meta.querySelector('[data-member-memory-meta-mtime]')?.textContent).toBe('2026-12-11 08:00')
+    // The line carries values only: no label stack, and never the machine's ISO form.
+    for (const label of ['路径', '类型', '大小', '改动时间']) expect(meta.textContent).not.toContain(label)
+    expect(meta.textContent).not.toMatch(/\d{4}-\d{2}-\d{2}T\d{2}:\d{2}/)
   })
 })
 
