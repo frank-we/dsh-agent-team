@@ -1107,7 +1107,7 @@ describe('Team create dialog route pre-check', () => {
     await b.runtime.dispose()
   })
 
-  it('names the address of a stopped execution, retries it through the Host, and never reports the attempt as a recovery', async () => {
+  it('names the address of a stopped execution and offers the one entry that resets it, never the retry it cannot honour', async () => {
     const b = await runtimeWithTeam({ initialProjects: true })
     const detail = 'the cancelled turn\'s request had already reached the adapter and its outcome cannot be proven'
     b.members.mockImplementation(async () => ({ ok: true, value: [
@@ -1134,38 +1134,153 @@ describe('Team create dialog route pre-check', () => {
     expect(progress).not.toContain(detail)
     expect(progress).toContain('2026-12-11T07:30:00.000Z')
     expect(progress).toContain(zh.riskClassRouteAdmissionPaused)
+    // The retry cannot clear a pause — it answers "still broken" — so the row offers the one entry that does reset this
+    // address, and its word says so. The call is the abandon remote: same Member, same Workspace, a fresh session.
     const buttons = within(actionsOf(block)).getAllByRole('button')
     expect(buttons).toHaveLength(1)
-    expect(buttons[0]!.textContent).toContain(zh.executionRetry)
-    expect(buttons[0]!.hasAttribute('disabled')).toBe(false)
+    expect(buttons[0]!.textContent).toBe(zh.executionStartNewSession)
+    expect(b.recoverMember).not.toHaveBeenCalled()
+    fireEvent.click(buttons[0]!)
+    await waitFor(() => { expect(b.abandonMemberSession).toHaveBeenCalledTimes(1) })
+    expect(b.abandonMemberSession.mock.calls[0]![0]).toMatchObject({ memberId: 'member:paused', workspaceId: 'w1' })
+    expect(b.recoverMember).not.toHaveBeenCalled()
+    await b.runtime.dispose()
+  })
 
-    // The failure path first: a refused attempt names itself, and the entry stays where it was.
-    b.recoverMember.mockResolvedValueOnce({ ok: false, error: { message: 'carrier closed' } } as never)
-    fireEvent.click(within(block).getByRole('button', { name: zh.executionRetry }))
-    await waitFor(() => {
-      expect(b.recoverMember).toHaveBeenCalledWith(expect.objectContaining({ workspaceId: 'w1', memberId: 'member:paused' }))
-    })
-    await waitFor(() => { expect(b.view.container.textContent).toContain(zh.restartFailed.replace('{message}', 'carrier closed')) })
-    expect(b.view.container.querySelector('[data-execution-recovery]')).toBeTruthy()
-    // Then the ok answer: it confirms the request only, so the address is still in the recoverable state afterwards —
-    // the block cannot be painted away by the return value.
-    const readsBefore = b.members.mock.calls.length
-    b.recoverMember.mockResolvedValueOnce({ ok: true, value: { status: b.status('member:paused', 'w1', 'paused', 'error', { class: 'route-admission-paused', detail, occurredAt: '2026-12-11T07:30:00.000Z' }) } } as never)
-    fireEvent.click(within(b.view.container.querySelector('[data-execution-recovery]')!).getByRole('button', { name: zh.executionRetry }))
-    await waitFor(() => { expect(b.members.mock.calls.length).toBeGreaterThan(readsBefore) })
-    expect(b.view.container.querySelector('[data-execution-recovery]')).toBeTruthy()
+  it('keeps the retry off a row that also reports a runtime failure, because the pause it cannot clear still owes', async () => {
+    const b = await runtimeWithTeam({ initialProjects: true })
+    const runtimeDetail = 'the live runtime could not be composed for this address'
+    const pauseDetail = 'the cancelled turn\'s request had already reached the adapter and its outcome cannot be proven'
+    b.members.mockImplementation(async () => ({ ok: true, value: [{
+      ...b.status('member:double', 'w1', 'double', 'error', { class: 'runtime', detail: runtimeDetail }),
+      // Two reasons on one address, the pause second: the row's own diagnostic names the runtime failure, so a guard
+      // that reads only that one would draw the retry while the pause it cannot clear still owes.
+      diagnostics: [
+        { memberId: 'member:double', workspaceId: 'w1', slot: 'runtime', origin: 'slot', class: 'runtime', detail: runtimeDetail },
+        { memberId: 'member:double', workspaceId: 'w1', slot: 'routePause', origin: 'slot', class: 'route-admission-paused', detail: pauseDetail, occurredAt: '2026-12-11T07:30:00.000Z' },
+      ],
+    }] }))
+    b.publishWorkspaceUpdate()
+    fireEvent.click(b.view.getByRole('button', { name: '团队' }))
+    await b.view.findByText('double')
+
+    const block = b.view.container.querySelector('[data-execution-recovery]') as HTMLElement
+    const progress = block.querySelector('[data-recovery-progress]')!.textContent ?? ''
+    // The row speaks its first reason first, so reading that one alone would say "a runtime error, retry it" while the
+    // pause behind it still owes — the reason this cell exists rather than the plain pause one.
+    expect(progress).toContain(zh.blockerRuntime)
+    expect(progress).toContain(zh.blockerPaused)
+    // Reading the first reason alone would draw the retry; the pause anywhere on the list owns the entry slot, so the
+    // row keeps the same-session replacement off this address and offers the reset instead — one entry either way.
+    const buttons = within(actionsOf(block)).getAllByRole('button')
+    expect(buttons).toHaveLength(1)
+    expect(buttons[0]!.textContent).toBe(zh.executionStartNewSession)
+    expect(b.recoverMember).not.toHaveBeenCalled()
+    await b.runtime.dispose()
+  })
+
+  it('gives a discarded address the same reset entry, because the retry is a no-op there', async () => {
+    const b = await runtimeWithTeam({ initialProjects: true })
+    const base = b.status('member:discarded', 'w1', 'discarded', 'unavailable')
+    b.members.mockImplementation(async () => ({ ok: true, value: [{
+      ...base,
+      // A discarded binding is a terminal fact about this address: the row reports it, and the only entry that can ever
+      // put the Member back to work is a fresh session — the retry answers nothing here.
+      execution: { ...base.execution, availability: 'discarded' as const, presence: 'unavailable' as const },
+      // The fixture types one address's availability as the two the healthy rows use; a discarded binding is the third
+      // word the projection really sends, so this cell states it rather than widening the shared fixture.
+    } as never] }))
+    b.publishWorkspaceUpdate()
+    fireEvent.click(b.view.getByRole('button', { name: '团队' }))
+    await b.view.findByText('discarded')
+
+    const block = b.view.container.querySelector('[data-execution-recovery]') as HTMLElement
+    expect(block).toBeTruthy()
+    const buttons = within(actionsOf(block)).getAllByRole('button')
+    expect(buttons).toHaveLength(1)
+    expect(buttons[0]!.textContent).toBe(zh.executionStartNewSession)
+    expect(b.recoverMember).not.toHaveBeenCalled()
+    fireEvent.click(buttons[0]!)
+    await waitFor(() => { expect(b.abandonMemberSession).toHaveBeenCalledTimes(1) })
+    await b.runtime.dispose()
+  })
+
+  it('keeps the rollover sentence and still offers the reset, because that window may never end by itself', async () => {
+    const b = await runtimeWithTeam({ initialProjects: true })
+    b.members.mockImplementation(async () => ({ ok: true, value: [
+      b.status('member:rollover', 'w1', 'rollover', 'unavailable', { class: 'rollover', detail: 'context rollover in progress' }),
+    ] }))
+    b.publishWorkspaceUpdate()
+    fireEvent.click(b.view.getByRole('button', { name: '团队' }))
+    await b.view.findByText('rollover')
+
+    const block = b.view.container.querySelector('[data-execution-recovery]') as HTMLElement
+    expect(block).toBeTruthy()
+    // The sentence stays — the row is honest that a context switch is under way — and the entry is the reset, not the
+    // retry: a switch that never finishes has no other way out, and its cost is the Session it was replacing anyway.
+    expect(block.querySelector('[data-recovery-progress]')!.textContent ?? '').toContain(zh.blockerRollover)
+    const buttons = within(actionsOf(block)).getAllByRole('button')
+    expect(buttons).toHaveLength(1)
+    expect(buttons[0]!.textContent).toBe(zh.executionStartNewSession)
+    expect(b.recoverMember).not.toHaveBeenCalled()
+    await b.runtime.dispose()
+  })
+
+  it('keeps the reset when only the Session row is discarded and the address projection still reads active', async () => {
+    const b = await runtimeWithTeam({ initialProjects: true })
+    const base = b.status('member:half-discarded', 'w1', 'half-discarded', 'unavailable')
+    b.members.mockImplementation(async () => ({ ok: true, value: [{
+      ...base,
+      // Two projections carry the same fact; a row whose Session row is discarded must not fall back to the retry just
+      // because the address-level projection has not caught up.
+      sessions: [{ workspaceId: 'w1', sessionId: 'session:half', state: 'discarded' as const, started: false }],
+    } as never] }))
+    b.publishWorkspaceUpdate()
+    fireEvent.click(b.view.getByRole('button', { name: '团队' }))
+    await b.view.findByText('half-discarded')
+
+    const block = b.view.container.querySelector('[data-execution-recovery]') as HTMLElement
+    expect(block).toBeTruthy()
+    const buttons = within(actionsOf(block)).getAllByRole('button')
+    expect(buttons).toHaveLength(1)
+    expect(buttons[0]!.textContent).toBe(zh.executionStartNewSession)
+    expect(b.recoverMember).not.toHaveBeenCalled()
+    await b.runtime.dispose()
+  })
+
+  it('gives every failing address one entry, and never two: the reset where a pause is owed, the retry everywhere else', async () => {
+    const b = await runtimeWithTeam({ initialProjects: true })
+    const cases = [
+      { id: 'member:reset', diagnostic: { class: 'route-admission-paused', detail: 'the cancelled turn cannot be proven', occurredAt: '2026-12-11T07:30:00.000Z' }, entry: zh.executionStartNewSession },
+      { id: 'member:activation', diagnostic: { class: 'activation', detail: 'the preset never composed' }, entry: zh.executionRetry },
+      { id: 'member:runtime', diagnostic: { class: 'runtime', detail: 'model failed' }, entry: zh.executionRetry },
+      { id: 'member:preset', diagnostic: { class: 'preset-composition', detail: 'preset missing' }, entry: zh.executionRetry },
+      { id: 'member:stopped', diagnostic: { class: 'notification-stopped', detail: 'notice stopped' }, entry: zh.executionRetry },
+    ] as const
+    for (const entry of cases) {
+      b.members.mockImplementation(async () => ({ ok: true, value: [
+        b.status(entry.id, 'w1', entry.id.replace('member:', ''), 'error', entry.diagnostic),
+      ] }))
+      b.publishWorkspaceUpdate()
+      fireEvent.click(b.view.getByRole('button', { name: '团队' }))
+      await b.view.findByText(entry.id.replace('member:', ''))
+      const block = b.view.container.querySelector('[data-execution-recovery]') as HTMLElement
+      const buttons = within(actionsOf(block)).getAllByRole('button')
+      expect(buttons, entry.id).toHaveLength(1)
+      expect(buttons[0]!.textContent, entry.id).toBe(entry.entry)
+    }
     await b.runtime.dispose()
   })
 
   it('offers no way to discard an address execution, and draws exactly one recovery entry', async () => {
     const b = await runtimeWithTeam({ initialProjects: true })
-    const detail = 'the cancelled turn\'s request had already reached the adapter and its outcome cannot be proven'
+    const detail = 'the live runtime could not be composed for this address'
     b.members.mockImplementation(async () => ({ ok: true, value: [
-      b.status('member:paused', 'w1', 'paused', 'error', { class: 'route-admission-paused', detail }),
+      b.status('member:broken', 'w1', 'broken', 'error', { class: 'runtime', detail }),
     ] }))
     b.publishWorkspaceUpdate()
     fireEvent.click(b.view.getByRole('button', { name: '团队' }))
-    await b.view.findByText('paused')
+    await b.view.findByText('broken')
     const block = b.view.container.querySelector('[data-execution-recovery]') as HTMLElement
     const actions = within(actionsOf(block))
     const buttons = actions.getAllByRole('button')

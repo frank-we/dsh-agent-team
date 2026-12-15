@@ -38,6 +38,7 @@ import type {
   AgentTeamPromoteThreadRequest,
   AgentTeamPutAttachmentRequest,
   AgentTeamRecoverMemberRequest,
+  AgentTeamAbandonMemberSessionRequest,
   AgentTeamManagementGrantsRequest,
   AgentTeamManagementGrantsResult,
   AgentTeamGrantMemberManagementRequest,
@@ -293,6 +294,7 @@ function teamSharedRemotes(
     grantMemberManagement: (request: AgentTeamGrantMemberManagementRequest) => ctx.remote.agentTeam.grantMemberManagement(request),
     revokeMemberManagement: (request: AgentTeamRevokeMemberManagementRequest) => ctx.remote.agentTeam.revokeMemberManagement(request),
     recoverMember: (request: AgentTeamRecoverMemberRequest) => ctx.remote.agentTeam.recoverMember(request),
+    abandonMemberSession: (request: AgentTeamAbandonMemberSessionRequest) => ctx.remote.agentTeam.abandonMemberSession(request),
     // A departure outlives the row that submitted it: the panel remounts on every Workspace switch, so these two
     // join the call already in flight instead of issuing a second write for the same Member.
     archiveMember: withDepartures(ctx, (request: AgentTeamArchiveMemberRequest) => ctx.remote.agentTeam.archiveMember(request), archiveKey),
