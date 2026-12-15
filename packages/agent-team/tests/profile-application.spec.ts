@@ -194,6 +194,23 @@ describe('profile application', () => {
     expect(applications.read({ memberId, workspaceId: alpha }, alphaAgent).application.kind).toBe('pending')
   })
 
+  it('records a throwing installer as this address own failed application, not as its previous revision', async () => {
+    const applications = new ProfileApplications(desiredPort(), installer({
+      model: () => { throw new Error('model executor refused') },
+    }))
+    const alphaAgent = agentOf('alpha')
+    const actual = await applications.apply(captureOf(alpha, alphaAgent), effectiveOf(baseConfig))
+    expect(actual.application).toStrictEqual({
+      kind: 'failed', revisionId, code: 'capability-apply-failed',
+      detail: "'model' threw while installing: model executor refused",
+    })
+    // The failed record is what a settled read returns: a page must never fall back to the older revision.
+    const settled = applications.read({ memberId, workspaceId: alpha }, alphaAgent).application
+    expect(settled.kind).toBe('failed')
+    if (settled.kind !== 'failed') throw new Error('a settled read must return the failure, not an older revision')
+    expect(settled.code).toBe('capability-apply-failed')
+  })
+
   it('reports a rejected effective profile as failed without installing anything', async () => {
     const { applications, alphaAgent } = boot()
     const actual = await applications.apply(captureOf(alpha, alphaAgent), { kind: 'rejected', reason: 'invalid-config' })
