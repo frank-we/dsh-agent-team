@@ -859,6 +859,7 @@ function AgentRow({ workspaceId, leaveWorkspace, status, current, refreshedRoste
   ]
   const recoveryState = view.presence === 'error'
     || view.diagnostic?.class === 'notification-stopped'
+    || view.diagnostic?.class === 'preset-composition'
     || view.availability === 'discarded'
     || status.sessions.some(session => session.workspaceId === workspaceId && session.state === 'discarded')
     || view.diagnostic?.class === 'rollover'
