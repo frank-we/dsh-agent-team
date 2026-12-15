@@ -16,7 +16,10 @@ import {
   applicationKey,
   applicationSummary,
   axisKey,
+  personaNoteKey,
+  recordNote,
   submissionKey,
+  targetCompareKey,
   type ProfileApplicationState,
   type ProfileAxisState,
   type ProfileSurfaceKey,
@@ -28,6 +31,7 @@ const EVERY_KEY: readonly ProfileSurfaceKey[] = [
   'profileAxisApplied', 'profileAxisPending', 'profileAxisNotEnforced', 'profileAxisUnconfigured',
   'profileAxisFailed', 'profileAxisUnreported', 'profileThisAddress', 'profileOtherAddress',
   'profileTargetApplied', 'profileTargetIncomplete', 'profileIncompleteNeutral',
+  'profileTargetCompare', 'profileActualNoRecord', 'profilePersonaNotApplied',
   'profileActualApplied', 'profileActualPending', 'profileActualFailed',
   'profileFieldModel', 'profileFieldSkills', 'profileFieldTools', 'profileFieldPreset', 'profileFieldPersona',
   'profileFieldPermissions', 'profileFieldConcurrency', 'profileFieldBudget', 'profileFieldMemoryPolicy',
@@ -112,5 +116,34 @@ describe('profile surface copy keys', () => {
   it('never lets one address describe another', () => {
     expect(addressKey('ws-a', 'ws-a')).toBe('profileThisAddress')
     expect(addressKey('ws-a', 'ws-b')).toBe('profileOtherAddress')
+  })
+})
+
+describe('the two-version line, the no-record note and the persona note', () => {
+  it('prints two versions only when both are readable and the record is not the target', () => {
+    expect(targetCompareKey(durable, { kind: 'applied', revisionId: 'rev-4' }, 4, 3)).toBeUndefined()
+    expect(targetCompareKey(durable, { kind: 'applied', revisionId: 'rev-old' }, 4, 2)).toBe('profileTargetCompare')
+    expect(targetCompareKey(durable, { kind: 'pending', revisionId: 'rev-old' }, 4, 2)).toBe('profileTargetCompare')
+    // A pending record may already name the target revision: that is not the target in effect, and two equal
+    // numbers would read as a comparison that changed nothing.
+    expect(targetCompareKey(durable, { kind: 'pending', revisionId: 'rev-4' }, 4, 4)).toBeUndefined()
+    // A number nobody reported is not filled in: the line needs both sides or it says nothing.
+    expect(targetCompareKey(durable, { kind: 'applied', revisionId: 'rev-old' }, undefined, 2)).toBeUndefined()
+    expect(targetCompareKey(durable, { kind: 'applied', revisionId: 'rev-old' }, 4, undefined)).toBeUndefined()
+  })
+
+  it('calls a pending record with no reported field what it is: no applied record yet', () => {
+    expect(recordNote({ kind: 'pending', revisionId: 'rev-4' }, 0)).toBe('profileActualNoRecord')
+    // A pending record that did report fields is incomplete, not absent.
+    expect(recordNote({ kind: 'pending', revisionId: 'rev-4' }, 1)).toBeUndefined()
+    expect(recordNote({ kind: 'applied', revisionId: 'rev-4' }, 0)).toBeUndefined()
+    expect(recordNote({ kind: 'failed', revisionId: 'rev-4' }, 0)).toBeUndefined()
+  })
+
+  it('names the persona only when that field is configured and nobody enforced it', () => {
+    expect(personaNoteKey([{ label: 'profileFieldPersona', state: { kind: 'not-enforced' } }])).toBe('profilePersonaNotApplied')
+    expect(personaNoteKey([{ label: 'profileFieldPersona', state: { kind: 'applied' } }])).toBeUndefined()
+    expect(personaNoteKey([{ label: 'profileFieldModel', state: { kind: 'not-enforced' } }])).toBeUndefined()
+    expect(personaNoteKey([])).toBeUndefined()
   })
 })
