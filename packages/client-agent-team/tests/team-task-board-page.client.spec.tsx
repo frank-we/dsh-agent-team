@@ -245,7 +245,10 @@ describe('the board card always tells the Human what the Host decided', () => {
     const history = b.loadThreadHistory.getMockImplementation()!
     b.loadThreadHistory.mockImplementation((async (request: { taskRef?: string; threadRef?: string }) => {
       const result = await history(request)
-      return result.ok ? { ok: true as const, value: { ...result.value, thread: { ...result.value.thread, revision: expected } } } : result
+      if (!result.ok) return result
+      // The fixture's thread is the one the board opened; only its revision has to move.
+      const thread = result.value.thread as { readonly threadRef: string; readonly revision: number }
+      return { ok: true as const, value: { ...result.value, thread: { threadRef: thread.threadRef, revision: expected } } }
     }) as never)
     b.reply.mockImplementation((async (request: { baseRevision: number; body: string }) => {
       if (request.baseRevision !== expected) {
