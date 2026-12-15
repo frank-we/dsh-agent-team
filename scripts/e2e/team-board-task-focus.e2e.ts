@@ -5,10 +5,17 @@ import { UI04_SHOTS, closeScenario, openTeamPage, settleLayout } from './__exter
 afterEach(async () => { await closeScenario() })
 
 // Starting a Task swaps the composer for the board, so focus lands on its card, not the tab whose ring looked stray.
-// These assertions pin the landing target and the two input modalities apart: a
-// keyboard send rings the card, a mouse send focuses it without a visible ring.
+// These assertions pin the landing target and the two input modalities apart: a keyboard send rings the card,
+// a mouse send focuses it without a visible ring — and opening the portaled dispatch menu takes the keyboard itself.
 it('lands a started Task on its board card, keyboard and mouse', async () => {
   const { page, consoleWatch } = await openTeamPage()
+
+  await page.getByRole('button', { name: '添加 Agent' }).click()
+  const addAgent = page.getByRole('dialog', { name: '添加 Agent' })
+  await addAgent.getByLabel('名称').fill('dispatch-worker')
+  await addAgent.getByLabel(/^人设/).fill('派发菜单的键盘落点')
+  await addAgent.getByRole('button', { name: '创建 Agent' }).click()
+  await page.getByText('dispatch-worker', { exact: true }).waitFor({ timeout: 20_000 })
 
   await page.getByRole('button', { name: '新建项目' }).click()
   const createProject = page.getByRole('dialog', { name: '新建项目' })
@@ -67,5 +74,28 @@ it('lands a started Task on its board card, keyboard and mouse', async () => {
   expect(mouse.role).not.toBe('tab')
   expect(mouse.taskRef).toMatch(/^task:/)
   expect(mouse.focusVisible).toBe(false)
+
+  const dispatch = page.getByRole('button', { name: '派发', exact: true }).first()
+  await dispatch.click()
+  const picker = page.locator('[data-board-dispatch-picker]')
+  await picker.waitFor()
+  const landing = await page.evaluate(() => {
+    const element = document.activeElement as HTMLElement | null
+    const panel = element?.closest('[data-board-dispatch-picker]') as HTMLElement | null
+    return {
+      inside: panel !== null,
+      text: element?.textContent?.trim() ?? '',
+      unplaced: panel === null ? null : panel.style.visibility === 'hidden',
+    }
+  })
+  expect(landing.inside, 'opening the portaled menu takes the keyboard').toBe(true)
+  expect(landing.text).toBe('dispatch-worker')
+  expect(landing.unplaced, 'the row takes focus only once the panel is placed').toBe(false)
+  await page.keyboard.press('Space')
+  const confirm = picker.getByRole('button', { name: '确认派发' })
+  await expect.poll(async () => confirm.isEnabled()).toBe(true)
+  await page.keyboard.press('Tab')
+  expect(await page.evaluate(() => (document.activeElement as HTMLElement | null)?.closest('[data-board-dispatch-picker]') !== null), 'Tab stays in the menu once a row is picked, so confirm is reachable without the mouse').toBe(true)
+  expect(await page.evaluate(() => (document.activeElement as HTMLElement | null)?.textContent?.trim() ?? '')).toBe('确认派发')
   expect(consoleWatch).toEqual({ warnings: [], pageErrors: [] })
 }, 180_000)

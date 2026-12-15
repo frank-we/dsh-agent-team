@@ -190,6 +190,36 @@
 
 .boardCardAction:hover { background: var(--dsw-alias-interactive-bg-hover); }
 
+.boardDispatchPanel {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  max-height: 260px;
+  min-width: 148px;
+  overflow-y: auto;
+  padding: 6px;
+  position: fixed;
+  z-index: 1100;
+}
+
+.boardDispatchChoice { justify-content: flex-start; width: 100%; }
+
+.boardDispatchChoice[aria-pressed='true'] {
+  background: var(--dsw-alias-interactive-bg-hover);
+  color: var(--dsw-alias-label-primary);
+}
+
+.boardDispatchHint {
+  color: var(--dsw-alias-label-caption);
+  font-size: 11px;
+  line-height: 16px;
+  margin: 0;
+  max-width: 180px;
+  padding: 2px 4px;
+}
+
+.boardDispatchConfirm { width: 100%; }
+
 .boardCardNum {
   align-items: center;
   color: var(--dsw-alias-label-caption);

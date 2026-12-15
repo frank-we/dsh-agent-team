@@ -330,8 +330,11 @@ describe('the Project board wears the same Task commands as the Task board', () 
     expect(within(panel).getByRole('button', { name: '提醒' })).toBeTruthy()
 
     fireEvent.click(within(panel).getByRole('button', { name: '派发' }))
-    const picker = await within(panel).findByRole('group', { name: '派给谁' })
+    const picker = await within(document.body).findByRole('group', { name: '派给谁' })
     fireEvent.click(await within(picker).findByRole('button', { name: 'builder' }))
+    // Picking holds the choice; nothing goes out until the Human confirms.
+    expect(b.reply).not.toHaveBeenCalled()
+    fireEvent.click(within(picker).getByRole('button', { name: '确认派发' }))
     await waitFor(() => { expect(b.reply).toHaveBeenCalledTimes(1) })
     const request = b.reply.mock.calls[0]![0] as { threadRef?: string; body?: string }
     expect(request.threadRef).toBe('thread:1')
@@ -342,8 +345,9 @@ describe('the Project board wears the same Task commands as the Task board', () 
     const panel2 = await openProjectBoard(b)
     fireEvent.click(within(panel2).getByRole('button', { name: '催一下' }))
     await waitFor(() => { expect(b.reply).toHaveBeenCalledTimes(2) })
-    // This Thread has no mention to address, so the template goes out without a name — the Task board's own rule.
-    expect((b.reply.mock.calls[1]![0] as { body?: string }).body).toBe('这个任务等你推进：现在到哪一步？卡在哪就直说。')
+    // The Thread has no mention to address, but the Task does have an accountable, so the sentence names
+    // it: the name follows the Task rather than the Thread. Same rule on this mount point as the Task board.
+    expect((b.reply.mock.calls[1]![0] as { body?: string }).body).toBe('@builder 这个任务等你推进：现在到哪一步？卡在哪就直说。')
     await b.runtime.dispose()
   })
 
@@ -355,8 +359,9 @@ describe('the Project board wears the same Task commands as the Task board', () 
     const panel = await openProjectBoard(b)
     await within(panel).findByRole('button', { name: /打开 Task #1/ })
     fireEvent.click(within(panel).getByRole('button', { name: '派发' }))
-    const picker = await within(panel).findByRole('group', { name: '派给谁' })
+    const picker = await within(document.body).findByRole('group', { name: '派给谁' })
     fireEvent.click(await within(picker).findByRole('button', { name: 'builder' }))
+    fireEvent.click(within(picker).getByRole('button', { name: '确认派发' }))
     // One committed answer closes the picker and lands the Human on the Task's Thread level.
     expect(await b.view.findByRole('heading', { name: /Task #1/ })).toBeTruthy()
     expect(b.view.container.querySelector('[data-team-project]')).toBeNull()
@@ -371,14 +376,33 @@ describe('the Project board wears the same Task commands as the Task board', () 
     const panel = await openProjectBoard(b)
     await within(panel).findByRole('button', { name: /打开 Task #1/ })
     fireEvent.click(within(panel).getByRole('button', { name: '派发' }))
-    const picker = await within(panel).findByRole('group', { name: '派给谁' })
+    const picker = await within(document.body).findByRole('group', { name: '派给谁' })
     b.reply.mockImplementation((async () => ({ ok: true as const, value: { kind: 'stale_revision', threadRef: 'thread:1', expectedRevision: 2, revision: 4 } })) as never)
     fireEvent.click(await within(picker).findByRole('button', { name: 'builder' }))
+    fireEvent.click(within(picker).getByRole('button', { name: '确认派发' }))
     expect((await within(panel).findByRole('alert')).textContent).toContain('任务刚更新过')
-    expect(within(panel).getByRole('group', { name: '派给谁' })).toBeTruthy()
+    expect(within(document.body).getByRole('group', { name: '派给谁' })).toBeTruthy()
     expect(within(picker).getByRole('button', { name: 'builder' }).getAttribute('aria-pressed')).toBe('true')
     // A refusal is not a navigation: the Human stays on the board they were reading.
     expect(b.view.queryByRole('heading', { name: /Task #1/ })).toBeNull()
+    await b.runtime.dispose()
+  })
+})
+
+describe('the same state filter holds on the Project board mount', () => {
+  it('drops an archived Member from the menu here too', async () => {
+    const b = await runtimeWithTeam({ mode: 'team', workspaceId: 'w1', initialProjects: true, seedTaskStatus: 'todo', seededMessages: [
+      { body: '派给谁', occurredAt: '2026-10-14T09:00:00.000Z' },
+    ] })
+    await b.archiveMember({ requestId: 'archive-451-project', memberId: 'member:worker' })
+    const panel = await openProjectBoard(b)
+    fireEvent.click(within(panel).getByRole('button', { name: '派发' }))
+    const picker = await within(document.body).findByRole('group', { name: '派给谁' })
+    const rows = [...picker.querySelectorAll('button')].map(row => row.textContent ?? '')
+    // Two mount points, two call sites: this one is asserted on its own so a filter applied to
+    // only the Task board cannot pass on the strength of that cell.
+    expect(rows).toContain('builder')
+    expect(rows).not.toContain('worker')
     await b.runtime.dispose()
   })
 })

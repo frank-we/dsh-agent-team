@@ -1,5 +1,8 @@
-import { useEffect, useState } from 'react'
+import { useEffect, useLayoutEffect, useRef, useState } from 'react'
+import { createPortal } from 'react-dom'
+import { Button, MenuSurface, useAnchoredPosition, useDismissOnOutsidePointer } from '@deepseek-ai/dsh-client-ui-primitives'
 import type {
+  AgentTeamClientMemberStatus,
   AgentTeamMemberId,
   AgentTeamTaskBoardItem,
   AgentTeamThreadHistory,
@@ -10,12 +13,22 @@ import { mintRequestId } from './requests.ts'
 import projectCss from './project.module.css'
 
 const MENTION_WINDOW = 50
+const NO_CHOICE: ReadonlySet<string> = new Set()
+const UNPLACED = { visibility: 'hidden', left: 0, top: 0 } as const
 
 export type TeamLastMention = 'unreadable' | { readonly names: readonly string[]; readonly occurredAt: string }
 
 export interface BoardRosterMember {
   readonly memberId: AgentTeamMemberId
   readonly handle: string
+}
+
+function mentionOf(handle: string): string {
+  return handle.startsWith('@') ? handle : '@' + handle
+}
+
+export function canBeAddressed(status: AgentTeamClientMemberStatus): boolean {
+  return status.member.state !== 'inactive' && status.member.state !== 'archived'
 }
 
 function lastMentionOf(history: AgentTeamThreadHistory): { readonly mentions: readonly AgentTeamMemberId[]; readonly occurredAt: string } | undefined {
@@ -29,13 +42,15 @@ function lastMentionOf(history: AgentTeamThreadHistory): { readonly mentions: re
 export interface BoardCardActionsState {
   readonly sending: ReadonlySet<AgentTeamThreadRef>
   readonly dispatching: AgentTeamThreadRef | undefined
-  readonly chosen: ReadonlyMap<AgentTeamThreadRef, string>
+  readonly chosen: ReadonlyMap<AgentTeamThreadRef, ReadonlySet<string>>
   readonly mentions: ReadonlyMap<AgentTeamThreadRef, TeamLastMention>
   readonly error: string | undefined
   readonly humanMemberId: AgentTeamMemberId | undefined
   readonly rosterOf: (item: AgentTeamTaskBoardItem) => readonly BoardRosterMember[]
   readonly openPicker: (item: AgentTeamTaskBoardItem) => void
-  readonly dispatchTo: (item: AgentTeamTaskBoardItem, handle: string) => void
+  readonly closePicker: (item: AgentTeamTaskBoardItem) => void
+  readonly toggleMember: (item: AgentTeamTaskBoardItem, handle: string) => void
+  readonly confirmDispatch: (item: AgentTeamTaskBoardItem) => void
   readonly nudge: (item: AgentTeamTaskBoardItem) => void
   readonly remind: (item: AgentTeamTaskBoardItem) => void
 }
@@ -53,7 +68,7 @@ export function useBoardCardActions({ items, rosters, humanMemberId, nameOf, loa
   const [revisions, setRevisions] = useState<ReadonlyMap<AgentTeamThreadRef, number>>(new Map())
   const [sending, setSending] = useState<ReadonlySet<AgentTeamThreadRef>>(new Set())
   const [dispatching, setDispatching] = useState<AgentTeamThreadRef>()
-  const [chosen, setChosen] = useState<ReadonlyMap<AgentTeamThreadRef, string>>(new Map())
+  const [chosen, setChosen] = useState<ReadonlyMap<AgentTeamThreadRef, ReadonlySet<string>>>(new Map())
   const [mentions, setMentions] = useState<ReadonlyMap<AgentTeamThreadRef, TeamLastMention>>(new Map())
   const [error, setError] = useState<string>()
 
@@ -75,16 +90,29 @@ export function useBoardCardActions({ items, rosters, humanMemberId, nameOf, loa
     return () => { live = false }
   }, [items, loadThreadHistory, nameOf])
 
-  const send = (item: AgentTeamTaskBoardItem, key: 'nudgeDraft' | 'remindDraft' | 'dispatchDraft', address?: string): void => {
+  const forgetChoice = (threadRef: AgentTeamThreadRef): void => {
+    setChosen(current => { const next = new Map(current); next.delete(threadRef); return next })
+  }
+
+  const accountableHandleOf = (item: AgentTeamTaskBoardItem): string | undefined => {
+    const accountable = item.task.accountable
+    if (accountable === humanMemberId) return undefined
+    const named = nameOf(accountable)
+    return named === accountable ? undefined : named
+  }
+
+  const draftOf = (key: 'nudgeDraft' | 'remindDraft', item: AgentTeamTaskBoardItem): string => {
+    const name = accountableHandleOf(item)
+    return name === undefined ? t(key).replace('@{name} ', '') : t(key, { name: name.replace(/^@/, '') })
+  }
+
+  const send = (item: AgentTeamTaskBoardItem, body: string): void => {
     if (sending.has(item.threadRef)) return
     const revision = revisions.get(item.threadRef)
     if (revision === undefined) {
       setError(t('boardSendUnavailable'))
       return
     }
-    const target = address === undefined ? mentions.get(item.threadRef) : undefined
-    const name = address ?? (target === undefined || target === 'unreadable' ? undefined : target.names[0])
-    const body = name === undefined ? t(key).replace('@{name} ', '') : t(key, { name: name.replace(/^@/, '') })
     setError(undefined)
     setSending(current => new Set(current).add(item.threadRef))
     void reply({ requestId: mintRequestId(), workspaceId: item.workspaceId, threadRef: item.threadRef, body, baseRevision: revision }).then(result => {
@@ -97,7 +125,7 @@ export function useBoardCardActions({ items, rosters, humanMemberId, nameOf, loa
       if (value.kind === 'committed') {
         setRevisions(current => new Map(current).set(item.threadRef, value.thread.revision))
         setDispatching(undefined)
-        setChosen(current => { const next = new Map(current); next.delete(item.threadRef); return next })
+        forgetChoice(item.threadRef)
         reveal(item)
         return
       }
@@ -127,12 +155,31 @@ export function useBoardCardActions({ items, rosters, humanMemberId, nameOf, loa
     humanMemberId,
     rosterOf: item => rosters.get(String(item.workspaceId)) ?? [],
     openPicker: item => { setDispatching(item.threadRef) },
-    dispatchTo: (item, handle) => {
-      setChosen(current => new Map(current).set(item.threadRef, handle))
-      send(item, 'dispatchDraft', handle)
+    closePicker: item => {
+      forgetChoice(item.threadRef)
+      setDispatching(current => current === item.threadRef ? undefined : current)
     },
-    nudge: item => { send(item, 'nudgeDraft') },
-    remind: item => { send(item, 'remindDraft') },
+    toggleMember: (item, handle) => {
+      setChosen(current => {
+        const next = new Map(current)
+        const picked = new Set(next.get(item.threadRef) ?? [])
+        if (picked.has(handle)) picked.delete(handle)
+        else picked.add(handle)
+        next.set(item.threadRef, picked)
+        return next
+      })
+    },
+    confirmDispatch: item => {
+      const picked = chosen.get(item.threadRef)
+      if (picked === undefined || picked.size === 0) return
+      const roster = rosters.get(String(item.workspaceId)) ?? []
+      const listed = roster.map(member => member.handle).filter(candidate => picked.has(candidate))
+      const seen = new Set(listed)
+      const handles = [...listed, ...[...picked].filter(candidate => !seen.has(candidate))]
+      send(item, handles.map(mentionOf).join(' ') + ' ' + t('dispatchDraft'))
+    },
+    nudge: item => { send(item, draftOf('nudgeDraft', item)) },
+    remind: item => { send(item, draftOf('remindDraft', item)) },
   }
 }
 
@@ -142,11 +189,42 @@ export function BoardCardActions({ item, actions, t }: {
   readonly t: TeamConversationProps['t']
 }) {
   const busy = actions.sending.has(item.threadRef)
-  return <div className={projectCss.boardCardActions}>
-    <button type="button" className={projectCss.boardCardAction} disabled={busy} onClick={() => { actions.openPicker(item) }}>{t('boardDispatch')}</button>
-    {actions.dispatching === item.threadRef && <div role="group" aria-label={t('boardDispatchPick')} data-board-dispatch-picker="">
-      {actions.rosterOf(item).map(member => <button key={member.memberId} type="button" aria-pressed={actions.chosen.get(item.threadRef) === member.handle} className={projectCss.boardCardAction} disabled={busy} onClick={() => { actions.dispatchTo(item, member.handle) }}>{member.handle.replace(/^@/, '')}</button>)}
-    </div>}
+  const open = actions.dispatching === item.threadRef
+  const rootRef = useRef<HTMLDivElement>(null)
+  const triggerRef = useRef<HTMLButtonElement>(null)
+  const panelRef = useRef<HTMLDivElement>(null)
+  const picked = actions.chosen.get(item.threadRef) ?? NO_CHOICE
+  const position = useAnchoredPosition({ open, anchorRef: triggerRef, panelRef, gap: 2, margin: 8 })
+  const close = (): void => {
+    actions.closePicker(item)
+    triggerRef.current?.focus({ preventScroll: true })
+  }
+  useDismissOnOutsidePointer(rootRef, open, dismissed => { if (!dismissed) close() }, panelRef)
+  // Focus only once the panel is placed: a browser drops `focus()` aimed at a hidden element, and never retries.
+  const placed = open && position !== null
+  useLayoutEffect(() => {
+    if (!placed) return
+    const panel = panelRef.current
+    const target = panel?.querySelector<HTMLButtonElement>('button:not(:disabled)') ?? panel
+    target?.focus({ preventScroll: true })
+  }, [placed])
+  useEffect(() => {
+    if (!open) return
+    const onEscape = (event: KeyboardEvent): void => { if (event.key === 'Escape') close() }
+    document.addEventListener('keydown', onEscape)
+    return () => { document.removeEventListener('keydown', onEscape) }
+  }, [open, actions, item])
+  return <div ref={rootRef} className={projectCss.boardCardActions}>
+    <button ref={triggerRef} type="button" className={projectCss.boardCardAction} aria-expanded={open} disabled={busy} onClick={() => { if (open) close(); else actions.openPicker(item) }}>{t('boardDispatch')}</button>
+    {open && createPortal(
+      <MenuSurface ref={panelRef} compact role="group" tabIndex={-1} aria-label={t('boardDispatchPick')} data-board-dispatch-picker=""
+        className={projectCss.boardDispatchPanel} style={position ?? UNPLACED} onClick={event => { event.stopPropagation() }}>
+        {actions.rosterOf(item).map(member => <Button key={member.memberId} type="button" variant="ghost" size="sm" className={projectCss.boardDispatchChoice} aria-pressed={picked.has(member.handle)} disabled={busy} onClick={() => { actions.toggleMember(item, member.handle) }}>{member.handle.replace(/^@/, '')}</Button>)}
+        {picked.size === 0 && <p className={projectCss.boardDispatchHint}>{t('boardDispatchEmpty')}</p>}
+        <Button type="button" variant="primary" size="sm" className={projectCss.boardDispatchConfirm} disabled={busy || picked.size === 0} onClick={() => { actions.confirmDispatch(item) }}>{t('boardDispatchConfirm')}</Button>
+      </MenuSurface>,
+      document.body,
+    )}
     <button type="button" className={projectCss.boardCardAction} disabled={busy} onClick={() => { actions.nudge(item) }}>{t('boardNudge')}</button>
     {item.task.accountable === actions.humanMemberId ? null : <button type="button" className={projectCss.boardCardAction} disabled={busy} onClick={() => { actions.remind(item) }}>{t('boardRemind')}</button>}
   </div>
