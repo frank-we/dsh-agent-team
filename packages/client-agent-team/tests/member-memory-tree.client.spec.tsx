@@ -237,4 +237,15 @@ describe('MemberMemoryTree: two panes, folders folded until asked', () => {
     const skills = await rowOf(view, 'skills')
     expect(skills.textContent).toContain('0 项')
   })
+
+  it('keeps the error button out of the folder button it belongs to', async () => {
+    const broken = { ...tree, unreadable: [{ path: 'notes', kind: 'dir' as const, reason: 'permission' as const }] }
+    const { view } = bench(vi.fn(async () => ok(broken)))
+    const row = await rowOf(view, 'notes')
+    expect(row.querySelectorAll('button button')).toHaveLength(0)
+    expect(row.querySelectorAll('button')).toHaveLength(2)
+    expect(row.querySelector('button[aria-expanded]')?.textContent).toContain('notes')
+    const gap = row.querySelector('[data-memory-unreadable]') as HTMLElement
+    expect(gap.getAttribute('aria-label')).toBe(zh.memoryUnreadableDir)
+  })
 })

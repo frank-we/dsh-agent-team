@@ -277,8 +277,9 @@ function MemoryNode({ node, view, complete, selected, expanded, onToggle, onSele
           </span>
           <span className={css.memoryGlyph} aria-hidden="true">{open ? <IconFolderOpenRegular size={14} /> : <IconFolderCloseRegular size={14} />}</span>
           <span className={css.memoryName}>{node.name}</span>
-          {gap ?? (complete(node.path) ? <span className={css.memoryCount}>{t('memberMemoryDirCount', { count: node.children.length })}</span> : null)}
+          {gap === null && complete(node.path) ? <span className={css.memoryCount}>{t('memberMemoryDirCount', { count: node.children.length })}</span> : null}
         </button>
+        {gap}
         {open && node.children.length > 0 && <ul className={css.memoryTree}>
           {node.children.map(child => (
             <MemoryNode key={child.path} node={child} view={view} complete={complete} selected={selected} expanded={expanded} onToggle={onToggle} onSelect={onSelect} t={t} />
