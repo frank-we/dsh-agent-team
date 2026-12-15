@@ -601,15 +601,19 @@ export function TeamAgentsPanel({ workspaceId, workspaceNameOf, loadMembers, sub
   )
 }
 
-/** Refusals that weigh no attempt at all: no input count, no red, and no "try again" belongs to them. */
+/** A refusal that weighed no attempt answers what cannot be done now and when it can — never the input state, which only a result row speaks, and never a verdict on an outcome nobody confirmed; 'no-binding' is absent because nothing removes a Binding, so no screen reaches it — whoever adds that removal restores this mapping first and keeps "still there" off a session-less address. The calm answer waits until this row's own block has left, because beside a live button it denies that button, and any notice yields to the row's own result line, which carries the count this click proved. */
 function resetDirectionKeyOf(reason: AgentTeamAbandonMemberSessionRejection):
-  'executionResetRunning' | 'executionResetNoExecution' | 'executionResetMemberNotEnabled' | undefined {
+  'executionResetRunning' | 'executionResetMemberNotEnabled' | undefined {
   switch (reason) {
     case 'running': return 'executionResetRunning'
-    case 'no-binding': return 'executionResetNoExecution'
     case 'member-not-enabled': return 'executionResetMemberNotEnabled'
     default: return undefined
   }
+}
+
+/** Which attempt a result line came from: two reads of one record read equal, two attempts never do — the successor Session is theirs, and two different attempts can discard the same number. */
+function resetRecordKey(reset: ReturnType<typeof memberExecutionView>['lastReset']): string {
+  return reset === undefined ? '' : `${String(reset.sessionId)}|${reset.switched}|${reset.droppedInputCount}|${reset.liveBefore}`
 }
 
 function resetSentenceOf(reset: NonNullable<ReturnType<typeof memberExecutionView>['lastReset']>): TeamKey {
@@ -730,10 +734,7 @@ function AgentRow({ workspaceId, leaveWorkspace, status, current, refreshedRoste
       // The result confirms the request only: recovery comes from the projection the refresh installs, never from the result's origin or the row's pre-refresh snapshot.
       const after = refreshedRoster().find(entry => entry.member.memberId === status.member.memberId)
       const afterView = after === undefined ? undefined : memberExecutionView(after, workspaceId)
-      // A start refuses in three shapes — a source that never resolved (not-started), a composition that failed
-      // (unavailable under its own Binding), and a row missing from the refreshed roster. Only start reports the third;
-      // that branch is unobservable today (a dropped row unmounts the AgentRow and takes the alert's host with it), so
-      // the wording is an intent for a panel-level notice, not a user-visible promise. Restart keeps the silent clear.
+      // A start refuses in three shapes — not-started, unavailable under its own Binding, a row missing from the refreshed roster — and only the third is unobservable today (a dropped row unmounts the alert's host). Restart keeps the silent clear.
       const refused = action === 'start'
         ? afterView === undefined || afterView.availability === 'unavailable' || afterView.availability === 'not-started'
         : afterView !== undefined && afterView.availability === 'unavailable'
@@ -750,40 +751,53 @@ function AgentRow({ workspaceId, leaveWorkspace, status, current, refreshedRoste
     }
   }
   const startNewSession = async (): Promise<void> => {
+    // An unconfirmed outcome and a half-done switch claim only this much: refresh. Neither the Session nor the input was read here.
+    const unsettled = { text: t('executionResetUnsettled') } as const
+    // What this row said before the click: a record that was already there is somebody else's outcome and cannot speak for this attempt.
+    const before = resetRecordKey(view.lastReset)
+    let result: Awaited<ReturnType<typeof abandonMemberSession>>
     try {
-      const result = await abandonMemberSession({
+      result = await abandonMemberSession({
         requestId: mintRequestId(),
         workspaceId,
         memberId: status.member.memberId,
       })
-      await onUpdated()
-      if (!result.ok) {
-        setSessionNotice({ text: t('executionResetRefusedNoDrops'), tip: result.error.message })
-        return
-      }
-      const direction = result.value.kind === 'rejected' ? resetDirectionKeyOf(result.value.reason) : undefined
-      if (direction !== undefined) {
-        setSessionNotice({ text: t(direction) })
-        return
-      }
-      if (result.value.kind === 'rejected' && result.value.reason === 'no-open-attempt') {
+    } catch (cause) {
+      setSessionNotice({ ...unsettled, tip: cause instanceof Error ? cause.message : String(cause) })
+      return
+    }
+    if (!result.ok) {
+      setSessionNotice({ ...unsettled, tip: result.error.message })
+      return
+    }
+    // The read below only tells the row what to draw; its failure proves nothing about the switch it reports on.
+    try { await onUpdated() } catch { /* stale row; the result still decides the sentence */ }
+    const outcome = result.value
+    const direction = outcome.kind === 'rejected' ? resetDirectionKeyOf(outcome.reason) : undefined
+    if (direction !== undefined) {
+      // This click's own answer: it explains the entry the reader just pressed, so it never yields to an older result line.
+      setSessionNotice({ text: t(direction) })
+      return
+    }
+    // The record this attempt itself left, if any: only that one may speak in place of the sentence below.
+    const row = refreshedRoster().find(entry => entry.member.memberId === status.member.memberId)
+    const afterView = row === undefined ? undefined : memberExecutionView(row, workspaceId)
+    const wrote = resetRecordKey(afterView?.lastReset) !== before
+    if (outcome.kind === 'unresolved') {
+      setSessionNotice(wrote ? undefined : unsettled)
+      return
+    }
+    if (outcome.kind === 'rejected') {
+      // A refusal that wrote a record is spoken for by the row's own line, count and all; "still there" needs a Session to hold it.
+      if (outcome.reason === 'no-open-attempt') {
         setSessionNotice({ text: t('executionResetNothingToSave'), nothingLeft: true })
         return
       }
-      if (result.value.kind !== 'restarted') {
-        setSessionNotice({
-          text: t('executionResetRefusedNoDrops'),
-          ...(result.value.kind === 'rejected' ? { tip: result.value.reason } : {}),
-        })
-        return
-      }
-      setSessionNotice(undefined)
-      const after = refreshedRoster().find(entry => entry.member.memberId === status.member.memberId)
-      const afterView = after === undefined ? undefined : memberExecutionView(after, workspaceId)
-      if (current === true && afterView?.openable === true && afterView.sessionId !== undefined) openMemberSession(afterView.sessionId)
-    } catch (cause) {
-      setSessionNotice({ text: t('executionResetRefusedNoDrops'), tip: cause instanceof Error ? cause.message : String(cause) })
+      setSessionNotice(wrote ? undefined : { text: t('executionResetRefusedNoDrops'), tip: outcome.reason })
+      return
     }
+    setSessionNotice(undefined)
+    if (current === true && afterView?.openable === true && afterView.sessionId !== undefined) openMemberSession(afterView.sessionId)
   }
   /**
    * Submit one confirmation and report its outcome to the window that is still looking.
@@ -879,13 +893,9 @@ function AgentRow({ workspaceId, leaveWorkspace, status, current, refreshedRoste
               { id: 'edit', label: t('editAgent'), icon: <IconEditOutlineRegular /> },
               { id: 'memory', label: t('memberMemorySection') },
               { id: 'management', label: t('managementTitle') },
-              // An address that never started here has no Session to reopen and nothing to restart: it gets its own
-              // entry and its own word, because "restart" would claim a previous run this row never had. A not-started
-              // row that already carries a failure keeps the recovery entry it has — same remote, so one activation
-              // path, two names the row's own state picks between.
-              // The lifecycle conjunct cannot fail today — the projection reports a non-enabled Member as suspended,
-              // retired, or unavailable — and it stays only because it is the one clause that keeps this gate correct
-              // if that early return ever widens.
+              // A not-started address gets its own entry and its own word — "restart" would claim a run this row never had —
+              // while one that already carries a failure keeps the recovery entry it has, on the same remote. The lifecycle
+              // conjunct cannot fail today; it stays so this gate survives a wider early return.
               ...(view.availability === 'not-started' && view.presence === 'unavailable' && status.member.state === 'enabled' ? [{ id: 'start', label: t('startAgentHere'), icon: <IconPlayOutlineRegular /> }] : []),
               { id: 'archive', label: t(withdrawing ? 'withdrawAgent' : 'archiveAgent'), icon: <IconArchiveOutlineRegular size={16} />, danger: true },
             ]}
@@ -934,7 +944,7 @@ function AgentRow({ workspaceId, leaveWorkspace, status, current, refreshedRoste
           {t(resetSentenceOf(view.lastReset), { count: view.lastReset.droppedInputCount })}
         </p>
       )}
-      {sessionNotice !== undefined && !(sessionNotice.nothingLeft === true && resetOffered) && (
+      {sessionNotice !== undefined && !(sessionNotice.nothingLeft === true && recoveryState) && (
         <p className={css.editHint} role="status" data-session-notice {...(sessionNotice.tip === undefined ? {} : { title: sessionNotice.tip })}>
           {sessionNotice.text}
         </p>

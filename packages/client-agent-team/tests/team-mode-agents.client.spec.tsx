@@ -1280,12 +1280,12 @@ describe('Team create dialog route pre-check', () => {
     b.publishWorkspaceUpdate()
     fireEvent.click(b.view.getByRole('button', { name: '团队' }))
     await b.view.findByText('discarded')
-    // Three refusals mean this entry had nothing to try: busy, never run, paused Member. The dropped/kept answer
-    // would close on "try again" — the one button that cannot succeed while that state holds — so each refusal
-    // instead names the state and the act that changes it, and leaves the entry where it is.
+    // The two refusals that reach this entry from a screen still offering it — a successor already in flight, and a
+    // Member paused or archived in another window — mean the entry had nothing to try. The dropped/kept answer would
+    // close on "try again", the one button that cannot succeed while that state holds, so each names the state and
+    // the act that changes it, and leaves the entry where it is.
     for (const [reason, sentence] of [
       ['running', zh.executionResetRunning],
-      ['no-binding', zh.executionResetNoExecution],
       ['member-not-enabled', zh.executionResetMemberNotEnabled],
     ] as const) {
       b.abandonMemberSession.mockResolvedValueOnce({ ok: true, value: { kind: 'rejected', reason } } as never)
@@ -1297,6 +1297,233 @@ describe('Team create dialog route pre-check', () => {
       expect(b.view.queryByRole('alert')).toBeNull()
       expect(within(actionsOf(b.view.container.querySelector('[data-execution-recovery]') as HTMLElement)).getAllByRole('button')).toHaveLength(1)
     }
+    // A direction sentence answers what cannot be done now and when it can. The input state is a moving reading that
+    // only a result row speaks: asserted here it would fight the row above, which reports "dropped N" for the very
+    // click that produced this sentence. The set is derived by convention, not by a hand-kept list, so a new direction
+    // sentence is covered the day it is written: everything under this prefix except the four result rows is one.
+    // Both dictionaries: an English sentence left behind is the same lie in another language, and it was.
+    for (const dict of [zh, en]) {
+      const directions = (Object.keys(dict) as Array<keyof typeof zh>)
+        .filter(key => String(key).startsWith('executionReset') && !/(Switched|Started|Refused)/.test(String(key)))
+      expect(directions.length, 'the direction table is not empty').toBeGreaterThan(2)
+      for (const key of directions) {
+        expect(dict[key], `${String(key)} never speaks the input state`).not.toMatch(/still there|输入/)
+        expect(dict[key], `${String(key)} never offers the button that cannot succeed`).not.toMatch(/try again|再点一次/)
+      }
+    }
+    await b.runtime.dispose()
+  })
+
+  it('answers a switch nobody confirmed with the one thing it knows', async () => {
+    const b = await runtimeWithTeam({ initialProjects: true })
+    const base = b.status('member:discarded', 'w1', 'discarded', 'unavailable')
+    b.members.mockImplementation(async () => ({ ok: true, value: [{
+      ...base,
+      execution: { ...base.execution, availability: 'discarded' as const, presence: 'unavailable' as const, strategy: 'new-session' as const },
+    } as never] }))
+    b.publishWorkspaceUpdate()
+    fireEvent.click(b.view.getByRole('button', { name: '团队' }))
+    await b.view.findByText('discarded')
+    // Two shapes leave the outcome unknown: a Remote-level failure and a switch that has not finished. Neither may say
+    // the Session is unchanged, and neither may say the input is still there — this Client holds no reading for either.
+    b.abandonMemberSession.mockResolvedValueOnce({ ok: false, error: { message: 'connection lost' } } as never)
+    fireEvent.click(retryButton(blockOf(b.view, 'member:discarded')))
+    const unsettled = await b.view.findByText(zh.executionResetUnsettled)
+    expect(unsettled.getAttribute('role'), 'an unknown outcome is a state, not a failure').toBe('status')
+    expect(unsettled.getAttribute('title')).toBe('connection lost')
+    expect(b.view.queryByRole('alert')).toBeNull()
+    expect(b.view.queryByText(zh.executionResetRefusedNoDrops), 'the input state is not this Client\'s to claim').toBeNull()
+    // The unfinished switch makes the same claim: the successor may be bound while the drop record is still missing.
+    b.abandonMemberSession.mockResolvedValueOnce({ ok: true, value: { kind: 'unresolved', status: base } } as never)
+    fireEvent.click(retryButton(blockOf(b.view, 'member:discarded')))
+    await waitFor(() => { expect(b.abandonMemberSession).toHaveBeenCalledTimes(2) })
+    expect(b.view.queryByText(zh.executionResetRefusedNoDrops), 'a half-done switch is not a refusal').toBeNull()
+    expect(b.view.getByText(zh.executionResetUnsettled)).toBeTruthy()
+    await b.runtime.dispose()
+  })
+
+  it('lets the row speak alone when a refusal already wrote its count', async () => {
+    const b = await runtimeWithTeam({ initialProjects: true })
+    const base = b.status('member:discarded', 'w1', 'discarded', 'unavailable')
+    const reached = { ...base, execution: { ...base.execution, availability: 'discarded' as const, presence: 'unavailable' as const, strategy: 'new-session' as const } }
+    // A refusal that lands after its own drop was recorded: the row's own line carries the number, so a transient
+    // sentence beside it would either repeat the count or deny it. The record appears only as this click's outcome.
+    let refusedYet = false
+    b.members.mockImplementation(async () => ({ ok: true, value: [refusedYet
+      ? { ...reached, execution: { ...reached.execution, lastReset: { switched: false, droppedInputCount: 2, liveBefore: true } } }
+      : reached] as never }))
+    b.publishWorkspaceUpdate()
+    fireEvent.click(b.view.getByRole('button', { name: '团队' }))
+    await b.view.findByText('discarded')
+    b.abandonMemberSession.mockResolvedValueOnce({ ok: true, value: { kind: 'rejected', reason: 'restart-refused' } } as never)
+    refusedYet = true
+    fireEvent.click(retryButton(blockOf(b.view, 'member:discarded')))
+    const rowLine = await b.view.findByText(zh.executionResetRefused.replace('{count}', '2'))
+    expect(rowLine.getAttribute('role')).toBe('status')
+    expect(b.view.container.querySelector('[data-session-notice]'), 'one sentence, and it is the row\'s').toBeNull()
+    await b.runtime.dispose()
+  })
+
+  it('keeps a direction sentence beside a result line an earlier switch left', async () => {
+    const b = await runtimeWithTeam({ initialProjects: true })
+    const base = b.status('member:discarded', 'w1', 'discarded', 'unavailable')
+    // This row already speaks about a switch that settled: its result line stays, and the answer to the click below is a
+    // different fact about a different attempt, so both belong on the screen.
+    b.members.mockImplementation(async () => ({ ok: true, value: [{
+      ...base,
+      execution: { ...base.execution, availability: 'discarded' as const, presence: 'unavailable' as const,
+        strategy: 'new-session' as const, lastReset: { switched: true, droppedInputCount: 2, liveBefore: true } },
+    } as never] }))
+    b.publishWorkspaceUpdate()
+    fireEvent.click(b.view.getByRole('button', { name: '团队' }))
+    await b.view.findByText('discarded')
+    for (const [reason, sentence] of [['running', zh.executionResetRunning], ['member-not-enabled', zh.executionResetMemberNotEnabled]] as const) {
+      b.abandonMemberSession.mockResolvedValueOnce({ ok: true, value: { kind: 'rejected', reason } } as never)
+      fireEvent.click(retryButton(blockOf(b.view, 'member:discarded')))
+      expect((await b.view.findByText(sentence)).getAttribute('role'), `${reason} answers this click`).toBe('status')
+      expect(b.view.getByText(zh.executionResetSwitched.replace('{count}', '2')), 'the older outcome keeps its line').toBeTruthy()
+    }
+    await b.runtime.dispose()
+  })
+
+  it('answers this attempt even when an earlier switch left its own result line', async () => {
+    const b = await runtimeWithTeam({ initialProjects: true })
+    const base = b.status('member:discarded', 'w1', 'discarded', 'unavailable')
+    b.members.mockImplementation(async () => ({ ok: true, value: [{
+      ...base,
+      execution: { ...base.execution, availability: 'discarded' as const, presence: 'unavailable' as const,
+        strategy: 'new-session' as const, lastReset: { switched: true, droppedInputCount: 2, liveBefore: true } },
+    } as never] }))
+    b.publishWorkspaceUpdate()
+    fireEvent.click(b.view.getByRole('button', { name: '团队' }))
+    await b.view.findByText('discarded')
+    // A failure before this attempt wrote anything: the older record cannot answer for it, or the screen would announce a
+    // success for a click that never reached the Host.
+    b.abandonMemberSession.mockRejectedValueOnce(new Error('connection lost') as never)
+    fireEvent.click(retryButton(blockOf(b.view, 'member:discarded')))
+    const notice = await b.view.findByText(zh.executionResetUnsettled)
+    expect(notice.getAttribute('role'), 'an unconfirmed outcome still gets said').toBe('status')
+    expect(b.view.getByText(zh.executionResetSwitched.replace('{count}', '2')), 'the earlier line is untouched').toBeTruthy()
+    // The same holds for a switch that has not finished: its read installs nothing new, so the record on screen is still
+    // the earlier one and cannot answer for this click.
+    b.abandonMemberSession.mockResolvedValueOnce({ ok: true, value: { kind: 'unresolved', status: base } } as never)
+    fireEvent.click(retryButton(blockOf(b.view, 'member:discarded')))
+    await waitFor(() => { expect(b.abandonMemberSession).toHaveBeenCalledTimes(2) })
+    expect(b.view.getByText(zh.executionResetUnsettled), 'an unfinished switch is still unconfirmed').toBeTruthy()
+    await b.runtime.dispose()
+  })
+
+  it('tells two refusals that discarded the same number apart', async () => {
+    const b = await runtimeWithTeam({ initialProjects: true })
+    const base = b.status('member:discarded', 'w1', 'discarded', 'unavailable')
+    const reached = { ...base, execution: { ...base.execution, availability: 'discarded' as const, presence: 'unavailable' as const, strategy: 'new-session' as const } }
+    // Two attempts, same numbers, different successors: the count cannot tell them apart, the Session can.
+    let refusedYet = false
+    b.members.mockImplementation(async () => ({ ok: true, value: [{
+      ...reached,
+      execution: { ...reached.execution, lastReset: { switched: false, droppedInputCount: 2, liveBefore: true,
+        sessionId: refusedYet ? 'session:second-attempt' : 'session:first-attempt' } },
+    } as never] }))
+    b.publishWorkspaceUpdate()
+    fireEvent.click(b.view.getByRole('button', { name: '团队' }))
+    await b.view.findByText('discarded')
+    b.abandonMemberSession.mockResolvedValueOnce({ ok: true, value: { kind: 'rejected', reason: 'restart-refused' } } as never)
+    refusedYet = true
+    fireEvent.click(retryButton(blockOf(b.view, 'member:discarded')))
+    // This click discarded two as well, so its own line says so; claiming the input is still there would contradict it.
+    expect((await b.view.findByText(zh.executionResetRefused.replace('{count}', '2'))).getAttribute('role')).toBe('status')
+    expect(b.view.container.querySelector('[data-session-notice]'), 'the row answers for this attempt too').toBeNull()
+    await b.runtime.dispose()
+  })
+
+  it('lets a landed record replace the sentence that could not confirm it', async () => {
+    const b = await runtimeWithTeam({ initialProjects: true })
+    const base = b.status('member:discarded', 'w1', 'discarded', 'unavailable')
+    // The first read offers the reset; the read after the unfinished switch installs the record that switch landed.
+    let clicked = false
+    b.members.mockImplementation(async () => ({ ok: true, value: [{
+      ...base,
+      execution: {
+        ...base.execution,
+        availability: 'discarded' as const,
+        presence: 'unavailable' as const,
+        strategy: 'new-session' as const,
+        ...(clicked ? { lastReset: { switched: true, droppedInputCount: 2, liveBefore: true } } : {}),
+      },
+    } as never] }))
+    b.publishWorkspaceUpdate()
+    fireEvent.click(b.view.getByRole('button', { name: '团队' }))
+    await b.view.findByText('discarded')
+    b.abandonMemberSession.mockResolvedValueOnce({ ok: true, value: { kind: 'unresolved', status: base } } as never)
+    clicked = true
+    fireEvent.click(retryButton(blockOf(b.view, 'member:discarded')))
+    // "Not confirmed" says we do not know. This read does know: the record is there, with its count. Saying it again
+    // would hide a known fact behind an honest sentence.
+    const rowLine = await b.view.findByText(zh.executionResetSwitched.replace('{count}', '2'))
+    expect(rowLine.getAttribute('data-session-reset')).toBe('switched')
+    expect(b.view.queryByText(zh.executionResetUnsettled), 'a known outcome is not an unknown one').toBeNull()
+    expect(b.view.container.querySelector('[data-session-notice]'), 'the row speaks alone').toBeNull()
+    await b.runtime.dispose()
+  })
+
+  it('keeps the calm answer off a screen where the entry turned into a retry', async () => {
+    const b = await runtimeWithTeam({ initialProjects: true })
+    const base = b.status('member:discarded', 'w1', 'discarded', 'unavailable')
+    // The first read offers the reset; the refresh the refusal awaits installs the same address with no strategy, so
+    // its one entry is the retry. The block is still on screen — the calm answer would deny a live button either way.
+    let refusedYet = false
+    b.members.mockImplementation(async () => ({ ok: true, value: [{
+      ...base,
+      execution: {
+        ...base.execution,
+        availability: 'discarded' as const,
+        presence: 'unavailable' as const,
+        ...(refusedYet ? {} : { strategy: 'new-session' as const }),
+      },
+    } as never] }))
+    b.publishWorkspaceUpdate()
+    fireEvent.click(b.view.getByRole('button', { name: '团队' }))
+    await b.view.findByText('discarded')
+    expect(retryButton(blockOf(b.view, 'member:discarded')).textContent).toBe(zh.executionStartNewSession)
+    b.abandonMemberSession.mockResolvedValueOnce({ ok: true, value: { kind: 'rejected', reason: 'no-open-attempt' } } as never)
+    refusedYet = true
+    fireEvent.click(retryButton(blockOf(b.view, 'member:discarded')))
+    // The refresh and the notice land in one commit, so the retry's word is the point where this decision is already
+    // rendered: a suppressed notice here is suppressed, not merely late.
+    await waitFor(() => { expect(retryButton(blockOf(b.view, 'member:discarded')).textContent).toBe(zh.executionRetry) })
+    expect(b.view.container.querySelector('[data-session-notice]')).toBeNull()
+    await b.runtime.dispose()
+  })
+
+  it('says nothing is left to save only once the entry it refuses has left the screen', async () => {
+    const b = await runtimeWithTeam({ initialProjects: true })
+    const base = b.status('member:discarded', 'w1', 'discarded', 'unavailable')
+    // The healthy row: presence available, no diagnostic, no strategy — the projection this Host installs for an
+    // address that has nothing to recover. It is one of the three facts this sentence needs, so it is named.
+    const healthy = { ...base, execution: { ...base.execution, availability: 'active' as const, presence: 'available' as const } } as never
+    expect(memberExecutionView(healthy, 'w1' as never).strategy, 'no strategy is what leaves the row without an entry').toBeUndefined()
+    // The positive control for the cell above: the same refusal, the same await, but the refresh installs that row.
+    let refusedYet = false
+    b.members.mockImplementation(async () => ({ ok: true, value: [refusedYet
+      ? healthy
+      : {
+        ...base,
+        execution: { ...base.execution, availability: 'discarded' as const, presence: 'unavailable' as const, strategy: 'new-session' as const },
+      } as never] }))
+    b.publishWorkspaceUpdate()
+    fireEvent.click(b.view.getByRole('button', { name: '团队' }))
+    await b.view.findByText('discarded')
+    expect(retryButton(blockOf(b.view, 'member:discarded')).textContent).toBe(zh.executionStartNewSession)
+    // The Host's own verdict — no-open-attempt — is what makes this calm: it is the Host's answer that sets the mark,
+    // never the Client reading the projection a second way.
+    b.abandonMemberSession.mockResolvedValueOnce({ ok: true, value: { kind: 'rejected', reason: 'no-open-attempt' } } as never)
+    refusedYet = true
+    fireEvent.click(retryButton(blockOf(b.view, 'member:discarded')))
+    const notice = await b.view.findByText(zh.executionResetNothingToSave)
+    expect(notice.getAttribute('role')).toBe('status')
+    expect(notice.getAttribute('title')).toBeNull()
+    expect(b.view.queryByRole('alert')).toBeNull()
+    expect(b.view.container.querySelector('[data-execution-recovery]'), 'the calm answer never shares a screen with a clickable entry').toBeNull()
     await b.runtime.dispose()
   })
 

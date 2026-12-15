@@ -804,6 +804,95 @@ describe('fresh-session recovery over a paused address', () => {
     expect(ledger.routeAttemptStates().get(attemptId)?.status).toBe('abandoned')
   })
 
+  it('switches an address whose pause outlived its attempt, instead of answering nothing to save', async () => {
+    // @pm 62271 §4 / @mi 62276 §一: a recorded pause with nothing open to abandon is still owed, not "nothing left to
+    // save". The fold derives a pause only from a paused attempt (member-route-admission.ts:1984, and
+    // openRouteAttemptOf counts that as open), so no durable write produces this shape yet; the cell seeds the Host's
+    // own pause mirror to pin the contract B's reset branch must keep — the entry stays clickable and the click really
+    // switches, rather than answering a refusal the screen contradicts.
+    const adapter = new ScriptedAdapter()
+    const boot = await bootMemberHarness(adapter, 'jsonl', undefined, false, 'sqlite')
+    boots.push(boot)
+    const added = await boot.ctx.agentTeam.addMember({
+      requestId: requestId('abandon-orphan-pause'), workspaceId: boot.workspaceId,
+      handle: 'abandon-orphan-pause', description: 'Pause without an attempt', presetId: 'team-member', projectRefs: [],
+    })
+    const memberId2 = added.status.member.memberId
+    const ledger = (boot.ctx.agentTeam as unknown as { requireLedger(): AgentTeamLedger }).requireLedger()
+    const binding = ledger.executionBindingOf(memberId2, boot.workspaceId)!
+    const host = boot.ctx.agentTeam as unknown as {
+      diagnostics: { set: (key: { memberId: string; workspaceId: string }, slot: 'routePause', value: { class: string; detail: string }) => void }
+      executionStatusFor: (memberId: string, workspaceId: string) => { readonly availability: string; readonly diagnostic?: { readonly class?: string }; readonly strategy?: string }
+    }
+    host.diagnostics.set({ memberId: memberId2, workspaceId: boot.workspaceId }, 'routePause', {
+      class: 'route-admission-paused', detail: 'the pause outlived the attempt that produced it',
+    })
+    const before = host.executionStatusFor(memberId2, boot.workspaceId)
+    expect(before.diagnostic?.class, 'the pause is on the record').toBe('route-admission-paused')
+    expect([...ledger.routeAttemptStates().values()].filter(view => view.attempt.memberId === memberId2), 'and nothing is open to abandon at this address').toHaveLength(0)
+    expect(before.strategy, 'a recorded pause owes a switch, not a retry').toBe('new-session')
+
+    const result = await boot.ctx.agentTeam.abandonMemberSession({
+      requestId: requestId('abandon-orphan-pause-session'), memberId: memberId2, workspaceId: boot.workspaceId,
+    })
+    // no-open-attempt here would answer the very button this row shows with "nothing left to save".
+    expect(result.kind, 'the click must switch, not refuse').toBe('restarted')
+    if (result.kind !== 'restarted') return
+    const after = ledger.executionBindingOf(memberId2, boot.workspaceId)!
+    expect(after.generation).toBe(binding.generation + 1)
+    expect(after.currentSessionId).not.toBe(binding.currentSessionId)
+    // @mi 62276 §二: the pause wording and the entry leave in the same Host result — the row reads clean afterwards,
+    // so a second click cannot stack another "switched" line on top of a screen that still says paused.
+    const settled = host.executionStatusFor(memberId2, boot.workspaceId)
+    expect(settled.diagnostic, 'the pause the switch settled is gone from the row').toBeUndefined()
+    expect(settled.strategy, 'and so is the entry it justified').toBeUndefined()
+    expect(settled.availability).toBe('active')
+    // The successor is live and takes real work: a new turn on the new Session.
+    const successor = boot.ctx.agents.get(after.currentSessionId)
+    expect(successor, 'the recovered address must hold a live Session to take work').toBeDefined()
+    adapter.enqueue(textResponse('successor after an orphan pause'))
+    successor!.followup(createUserMessage({ source: { kind: 'user' }, content: [{ type: 'text', text: 'work after the switch' }] }))
+    await successor!.whenIdle()
+    expect(successor!.session.snapshotEvents().filter(event => event.type === 'turn/start').length, 'the successor started a new turn').toBeGreaterThan(0)
+  })
+
+  it('keeps the count a settled switch recorded, so a later click cannot settle it to zero', async () => {
+    // @pm 62307 §一: what a second click from a stale screen could erase is not a sentence but the only number the row
+    // has. A `running` refusal happens before any write, so the count the first switch proved must survive it.
+    const adapter = new ScriptedAdapter()
+    const boot = await bootMemberHarness(adapter, 'jsonl', undefined, false, 'sqlite')
+    boots.push(boot)
+    const added = await boot.ctx.agentTeam.addMember({
+      requestId: requestId('reset-count-kept'), workspaceId: boot.workspaceId,
+      handle: 'reset-count-kept', description: 'Count kept', presetId: 'team-member', projectRefs: [],
+    })
+    const memberId2 = added.status.member.memberId
+    const ledger = (boot.ctx.agentTeam as unknown as { requireLedger(): AgentTeamLedger }).requireLedger()
+    const binding = ledger.executionBindingOf(memberId2, boot.workspaceId)!
+    const attemptId = 'attempt:count-kept'
+    await ledger.recordRouteAdmissionPrepared({
+      actor: agentTeamHostActor(),
+      attempt: {
+        attemptId, memberId: memberId2, sessionId: binding.currentSessionId,
+        targetVersion: 0, intent: { provider: 'mock', model: 'pinned' }, route: { provider: 'mock', model: 'pinned' },
+      },
+      workspaceId: boot.workspaceId, phase: 'first', sessionCutoffSeq: 1, turn: 1, step: 1,
+      pendingMessageIds: ['message:keep-1', 'message:keep-2'],
+    })
+    await ledger.recordRouteAdmissionPaused({ actor: agentTeamHostActor(), attemptId, stage: 'commit-unknown', detail: 'two inputs waited here' })
+    const first = await boot.ctx.agentTeam.abandonMemberSession({ requestId: requestId('reset-count-kept-1'), memberId: memberId2, workspaceId: boot.workspaceId })
+    expect(first.kind).toBe('restarted')
+    if (first.kind !== 'restarted') return
+    expect(first.droppedInputCount).toBe(2)
+    expect(ledger.memberSessionResetOf(memberId2, boot.workspaceId), 'the switch settled on two dropped inputs').toMatchObject({ droppedInputCount: 2 })
+    // A second click while the successor is busy: the refusal must not settle the same address onto a fresh, empty record.
+    const successor = boot.ctx.agents.get(ledger.executionBindingOf(memberId2, boot.workspaceId)!.currentSessionId)
+    successor!.followup(createUserMessage({ source: { kind: 'user' }, content: [{ type: 'text', text: 'work in flight' }] }))
+    const again = await boot.ctx.agentTeam.abandonMemberSession({ requestId: requestId('reset-count-kept-2'), memberId: memberId2, workspaceId: boot.workspaceId })
+    expect(again, 'a busy address refuses the switch').toEqual({ kind: 'rejected', reason: 'running' })
+    expect(ledger.memberSessionResetOf(memberId2, boot.workspaceId), 'the count the row shows is still the one that was proven').toMatchObject({ droppedInputCount: 2 })
+  })
+
   it('refuses a request id that names another committed operation, leaving the address untouched', async () => {
     const adapter = new ScriptedAdapter()
     const boot = await bootMemberHarness(adapter, 'jsonl', undefined, false, 'sqlite')
