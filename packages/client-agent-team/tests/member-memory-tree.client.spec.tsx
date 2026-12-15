@@ -56,6 +56,15 @@ function ok<T>(value: T): RemoteResult<T> { return { ok: true, value } }
 
 afterEach(cleanup)
 
+// jsdom ships no ResizeObserver; the shipped Tooltip measures its bubble with one and stays out of sight until it answers.
+class ResizeObserverStub {
+  constructor(private readonly report: (entries: unknown[]) => void) {}
+  observe(target: Element): void { this.report([{ target, borderBoxSize: [{ inlineSize: 200, blockSize: 20 }] }]) }
+  unobserve(): void {}
+  disconnect(): void {}
+}
+vi.stubGlobal('ResizeObserver', ResizeObserverStub)
+
 async function rowOf(view: { readonly container: HTMLElement }, path: string): Promise<HTMLElement> {
   await waitFor(() => { expect(view.container.querySelector(`[data-member-memory-path="${path}"]`)).not.toBeNull() })
   return view.container.querySelector(`[data-member-memory-path="${path}"]`) as HTMLElement
@@ -247,5 +256,31 @@ describe('MemberMemoryTree: two panes, folders folded until asked', () => {
     expect(row.querySelector('button[aria-expanded]')?.textContent).toContain('notes')
     const gap = row.querySelector('[data-memory-unreadable]') as HTMLElement
     expect(gap.getAttribute('aria-label')).toBe(zh.memoryUnreadableDir)
+  })
+
+  it('says why on a click, which is the gesture the card was opened for', async () => {
+    const broken = { ...tree, unreadable: [{ path: 'notes', kind: 'dir' as const, reason: 'permission' as const }] }
+    const { view } = bench(vi.fn(async () => ok(broken)))
+    const row = await rowOf(view, 'notes')
+    const gap = row.querySelector('[data-memory-unreadable]') as HTMLElement
+    fireEvent.click(gap)
+    await new Promise(resolve => setTimeout(resolve, 250))
+    expect(document.body.textContent).toContain(zh.memoryUnreadableDirPermission)
+  })
+
+  it('answers a pointer and a keyboard the same way, with the same sentence', async () => {
+    const broken = { ...tree, unreadable: [{ path: 'notes', kind: 'dir' as const, reason: 'permission' as const }] }
+    const hovered = bench(vi.fn(async () => ok(broken)))
+    const hoverGap = (await rowOf(hovered.view, 'notes')).querySelector('[data-memory-unreadable]') as HTMLElement
+    fireEvent.mouseOver(hoverGap)
+    await new Promise(resolve => setTimeout(resolve, 250))
+    expect(document.body.textContent).toContain(zh.memoryUnreadableDirPermission)
+    cleanup()
+
+    const focused = bench(vi.fn(async () => ok(broken)))
+    const focusGap = (await rowOf(focused.view, 'notes')).querySelector('[data-memory-unreadable]') as HTMLElement
+    fireEvent.focus(focusGap)
+    await new Promise(resolve => setTimeout(resolve, 250))
+    expect(document.body.textContent).toContain(zh.memoryUnreadableDirPermission)
   })
 })

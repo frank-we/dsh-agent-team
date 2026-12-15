@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest'
 import { existsSync, readdirSync, readFileSync } from 'node:fs'
 import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
+import { createElement } from 'react'
 import { renderToStaticMarkup } from 'react-dom/server'
 import { IconButton } from '../src/client/icon-button.tsx'
 
@@ -194,7 +195,7 @@ describe('every visible control belongs to one of the six classes, and no file g
   })
 
   it('renders an icon button as the shared button, carrying its own accessible name', () => {
-    const markup = renderToStaticMarkup(IconButton({ label: '展开 notes', icon: null, className: 'layoutOnly' }))
+    const markup = renderToStaticMarkup(createElement(IconButton, { label: '展开 notes', icon: null, className: 'layoutOnly' }))
     expect(markup.startsWith('<button')).toBe(true)
     expect(markup).toContain('aria-label="展开 notes"')
     expect(markup).toContain('layoutOnly')
@@ -205,11 +206,11 @@ describe('every visible control belongs to one of the six classes, and no file g
 
   it('refuses to render an icon-only control with no name', () => {
     // @ts-expect-error an unnamed icon button is exactly what this class forbids
-    void IconButton({ icon: null })
+    void createElement(IconButton, { icon: null })
   })
 
   it('refuses a caller who hands it a style of its own', () => {
     // @ts-expect-error the class composes the shared button; colour and corners are not a caller's to pass
-    void IconButton({ label: '展开 notes', icon: null, style: { color: 'red' } })
+    void createElement(IconButton, { label: '展开 notes', icon: null, style: { color: 'red' } })
   })
 })
