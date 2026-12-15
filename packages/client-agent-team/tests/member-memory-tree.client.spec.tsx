@@ -5,6 +5,7 @@ import type { RemoteResult } from '@deepseek-ai/dsh-typert-protocol'
 import type { WorkspaceId } from '@deepseek-ai/dsh-api-workspace-controller/client'
 import type { AgentTeamMemberId, AgentTeamMemberMemoryTree } from '@contexera/dsh-agent-team/types'
 import { MemberMemoryTree } from '../src/client/MemberMemoryTree.tsx'
+import { shownMemoryPath } from '../src/client/MemoryPath.tsx'
 import { zh } from '../src/client/locales.ts'
 
 const t = ((key: keyof typeof zh, vars?: Record<string, string | number>) => {
@@ -28,6 +29,21 @@ const tree: AgentTeamMemberMemoryTree = {
       mtime: '2026-12-11T00:00:00.000Z',
       children: [
         { name: 'entry.md', path: 'notes/entry.md', kind: 'file', size: 8, mtime: '2026-12-11T00:00:00.000Z' },
+        {
+          name: 'archive',
+          path: 'notes/archive',
+          kind: 'dir',
+          size: 0,
+          mtime: '2026-12-11T00:00:00.000Z',
+          children: [{
+            name: '2026',
+            path: 'notes/archive/2026',
+            kind: 'dir',
+            size: 0,
+            mtime: '2026-12-11T00:00:00.000Z',
+            children: [{ name: 'deep.md', path: 'notes/archive/2026/deep.md', kind: 'file', size: 4, mtime: '2026-12-11T00:00:00.000Z' }],
+          }],
+        },
         { name: 'probe-link', path: 'notes/probe-link', kind: 'symlink', size: 0, mtime: '2026-12-11T00:00:00.000Z', target: '/etc/hosts' },
       ],
     },
@@ -74,10 +90,13 @@ describe('MemberMemoryTree: two panes, folders folded until asked', () => {
     expect(view.container.textContent).not.toContain('entry.md')
   })
 
-  it('says an empty folder is empty instead of leaving a blank after the click', async () => {
+  it('leaves an empty folder silent instead of adding a sentence of its own', async () => {
     const { view } = bench()
     fireEvent.click(await waitFor(() => view.getByRole('button', { name: '展开 skills' })))
-    expect(view.container.textContent).toContain(zh.memberMemoryDirEmpty)
+    // Positive control: the folder really is open, and really has nothing under it.
+    expect(view.getByRole('button', { name: '收起 skills' }).getAttribute('aria-expanded')).toBe('true')
+    expect((view.container.querySelector('[data-member-memory-path="skills"]') as HTMLElement).querySelector('ul')).toBeNull()
+    expect(view.container.textContent).not.toContain('没有读到文件')
   })
 
   it('reads a chosen file into the content pane and keeps its path above the body', async () => {
@@ -88,6 +107,30 @@ describe('MemberMemoryTree: two panes, folders folded until asked', () => {
     expect(readFile).toHaveBeenCalledTimes(1)
     expect(view.container.querySelector('[data-memory-content-pane] [data-member-memory-path]')?.textContent).toBe('notes/entry.md')
     expect(view.container.querySelector('[data-memory-content-pane]')?.textContent).toContain('body')
+  })
+
+  it('keeps the file name and its two folders, and only spends an ellipsis on longer paths', () => {
+    // Positive control: a path that already fits is rendered untouched, so a rule that always truncates cannot pass.
+    expect(shownMemoryPath('memory.md')).toBe('memory.md')
+    expect(shownMemoryPath('notes/entry.md')).toBe('notes/entry.md')
+    expect(shownMemoryPath('a/b/c.md')).toBe('a/b/c.md')
+    expect(shownMemoryPath('notes/archive/2026/deep.md')).toBe('…/archive/2026/deep.md')
+    expect(shownMemoryPath('a/b/c/d/e.md')).toBe('…/c/d/e.md')
+  })
+
+  it('shows that line for a deep file and keeps the whole path on the pointer', async () => {
+    const { view } = bench()
+    fireEvent.click(await waitFor(() => view.getByRole('button', { name: '展开 notes' })))
+    fireEvent.click(view.getByRole('button', { name: '展开 archive' }))
+    fireEvent.click(view.getByRole('button', { name: '展开 2026' }))
+    fireEvent.click(view.getByRole('button', { name: /deep\.md/ }))
+    const line = await waitFor(() => {
+      const element = view.container.querySelector('[data-memory-content-pane] [data-member-memory-path]')
+      expect(element).toBeTruthy()
+      return element as HTMLElement
+    })
+    expect(line.textContent).toBe('…/archive/2026/deep.md')
+    expect(line.getAttribute('title')).toBe('notes/archive/2026/deep.md')
   })
 
   it('names a link with its target and gives it no children', async () => {
