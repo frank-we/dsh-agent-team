@@ -440,6 +440,14 @@ export interface AgentTeamTaskGate {
   readonly label: string
   readonly signedBy?: AgentTeamMemberId | undefined
   readonly signedAt?: string | undefined
+  /** A signature the current goal no longer covers: kept for display, never counted as a current signature. */
+  readonly recheckOf?: AgentTeamTaskGateRecheck | undefined
+}
+
+export interface AgentTeamTaskGateRecheck {
+  readonly signedBy: AgentTeamMemberId
+  readonly signedAt: string
+  readonly version: number
 }
 
 export interface AgentTeamTaskAttempt {
@@ -452,11 +460,13 @@ export interface AgentTeamTaskWhiteboard {
   readonly goal?: { readonly text: string; readonly author: AgentTeamMemberId; readonly at: string } | undefined
   readonly gates: readonly AgentTeamTaskGate[]
   readonly attempts?: readonly AgentTeamTaskAttempt[] | undefined
+  /** Whole-board revision: rewriting the goal and gates increments it and turns every signature into `recheckOf`. Absent on boards recorded before versions existed, which read as version 1. */
+  readonly version?: number | undefined
 }
 
 export type AgentTeamWhiteboardWrite =
   | { readonly kind: 'define'; readonly goal: string; readonly gates: readonly string[] }
-  | { readonly kind: 'tick'; readonly gateId: string; readonly checked: boolean }
+  | { readonly kind: 'tick'; readonly gateId: string; readonly checked: boolean; readonly version?: number | undefined }
   | { readonly kind: 'appendAttempt'; readonly text: string }
 
 /** Current projection of one collaboration Thread. */
@@ -718,8 +728,16 @@ export interface AgentTeamClaimsReleasedActivity extends AgentTeamActivityBase {
   readonly claimRefs: readonly AgentTeamClaimRef[]
 }
 
+export interface AgentTeamWhiteboardActivity extends AgentTeamActivityBase {
+  readonly kind: 'whiteboard'
+  readonly version: number
+  readonly previousVersion: number
+  readonly goalChanged: boolean
+  readonly gatesChanged: boolean
+}
+
 /** One ordered public Thread Activity. */
-export type AgentTeamActivity = AgentTeamClaimActivity | AgentTeamTaskActivity | AgentTeamClaimsReleasedActivity
+export type AgentTeamActivity = AgentTeamClaimActivity | AgentTeamTaskActivity | AgentTeamClaimsReleasedActivity | AgentTeamWhiteboardActivity
 
 /** One public, revisioned fact in a Thread timeline. */
 export type AgentTeamThreadFact =

@@ -263,6 +263,7 @@ import type {
   AgentTeamOriginBootstrapIntent,
   AgentTeamTaskGate,
   AgentTeamTaskWhiteboard,
+  AgentTeamWhiteboardActivity,
   AgentTeamTaskWhiteboardChangedOperation,
   AgentTeamWhiteboardWrite,
   AgentTeamWhiteboardRejection,
@@ -815,7 +816,8 @@ function freezeWhiteboardWrite(write: AgentTeamWhiteboardWrite): AgentTeamWhiteb
   if (write.kind === 'appendAttempt') return Object.freeze({ kind: 'appendAttempt' as const, text: write.text.trim() })
   return write.kind === 'define'
     ? Object.freeze({ kind: 'define' as const, goal: write.goal.trim(), gates: Object.freeze(write.gates.map(label => label.trim())) })
-    : Object.freeze({ kind: 'tick' as const, gateId: write.gateId, checked: write.checked })
+    : Object.freeze({ kind: 'tick' as const, gateId: write.gateId, checked: write.checked,
+      ...(write.version === undefined ? {} : { version: write.version }) })
 }
 
 /** The one definition shape, applied by Task creation and the define writer alike: the trimmed halves, or the fault to refuse for. */
@@ -853,6 +855,45 @@ export function createdWhiteboard(actor: AgentTeamMemberId, define: { readonly g
   return Object.freeze({
     goal: Object.freeze({ text: define.goal, author: actor, at: occurredAt }),
     gates: Object.freeze(define.gates.map((label, index) => Object.freeze({ gateId: `gate-${index + 1}`, label }))),
+    version: 1,
+  })
+}
+
+function sameWhiteboardDefinition(prior: AgentTeamTaskWhiteboard | undefined,
+  define: { readonly goal: string; readonly gates: readonly string[] }): prior is AgentTeamTaskWhiteboard {
+  if (prior === undefined) return false
+  if ((prior.goal?.text ?? '').trim() !== define.goal.trim()) return false
+  const held = prior.gates.map(gate => gate.label.trim())
+  return held.length === define.gates.length && held.every((label, index) => label === define.gates[index]!.trim())
+}
+
+function whiteboardActivityFrom(activityRef: AgentTeamActivityRef, actor: AgentTeamMemberId, task: AgentTeamTask,
+  prior: AgentTeamTaskWhiteboard | undefined, next: AgentTeamTaskWhiteboard, sequence: number): AgentTeamWhiteboardActivity {
+  const priorLabels = (prior?.gates ?? []).map(gate => `${gate.gateId}\u0000${gate.label.trim()}`)
+  const nextLabels = next.gates.map(gate => `${gate.gateId}\u0000${gate.label.trim()}`)
+  return Object.freeze({ activityRef, kind: 'whiteboard' as const, taskRef: task.taskRef, threadRef: task.threadRef,
+    actor, sequence, version: next.version ?? 1, previousVersion: prior?.version ?? 0,
+    goalChanged: (prior?.goal?.text ?? '').trim() !== (next.goal?.text ?? '').trim(),
+    gatesChanged: priorLabels.length !== nextLabels.length || priorLabels.some((label, index) => label !== nextLabels[index]) })
+}
+
+function redefinedWhiteboard(prior: AgentTeamTaskWhiteboard | undefined, actor: AgentTeamMemberId,
+  define: { readonly goal: string; readonly gates: readonly string[] }, occurredAt: string): AgentTeamTaskWhiteboard {
+  if (prior === undefined) return createdWhiteboard(actor, define, occurredAt)
+  const version = (prior.version ?? 1) + 1
+  const held = new Map(prior.gates.map(gate => [gate.gateId, gate]))
+  return Object.freeze({
+    goal: Object.freeze({ text: define.goal, author: actor, at: occurredAt }),
+    gates: Object.freeze(define.gates.map((label, index) => {
+      const gateId = `gate-${index + 1}`
+      const priorGate = held.get(gateId)
+      return priorGate?.signedBy === undefined
+        ? Object.freeze({ gateId, label })
+        : Object.freeze({ gateId, label, recheckOf: Object.freeze({
+          signedBy: priorGate.signedBy, signedAt: priorGate.signedAt ?? occurredAt, version: prior.version ?? 1 }) })
+    })),
+    ...(prior.attempts === undefined ? {} : { attempts: prior.attempts }),
+    version,
   })
 }
 
@@ -3986,16 +4027,23 @@ export class AgentTeamLedger {
       const { task, thread } = this.threadForActor(request.actor, request.workspaceId, request.taskRef)
       const deferred = this.deferredThreadWrite(request.actor.memberId, task, thread, request.baseRevision, request.call)
       if (deferred !== undefined) return this.resolved(deferred)
+      if (request.write.kind === 'tick' && request.write.version === undefined) {
+        return this.resolved({ kind: 'rejected', reason: 'whiteboard-version' })
+      }
       const sequence = this.nextSequence()
       const envelope = this.operationBase(request, sequence)
       const transition = this.whiteboardTransitionFrom(this.state, request.actor.memberId, task,
         this.state.taskWhiteboards.get(task.taskRef), request.write, envelope.occurredAt)
       if (transition.kind === 'rejected') return this.resolved(transition)
+      const priorWhiteboard = this.state.taskWhiteboards.get(task.taskRef)
+      const activity = request.write.kind === 'define' && priorWhiteboard !== transition.whiteboard
+        ? whiteboardActivityFrom(this.ref('activity'), request.actor.memberId, task, priorWhiteboard, transition.whiteboard, sequence)
+        : undefined
       const operation: AgentTeamTaskWhiteboardChangedOperation = Object.freeze({
         ...envelope, kind: 'team/task-whiteboard-changed',
         data: Object.freeze({ workspaceId: request.workspaceId, baseRevision: request.baseRevision,
           command: freezeWhiteboardWrite(request.write), taskRef: task.taskRef, thread: Object.freeze({ ...thread, revision: sequence }),
-          whiteboard: transition.whiteboard, inbox: this.inboxDelta() }),
+          whiteboard: transition.whiteboard, ...(activity === undefined ? {} : { activity }), inbox: this.inboxDelta() }),
       })
       await this.table.put(operation.operationId, operation)
       this.applyAndAdvanceProjectionVersion(operation)
@@ -6476,8 +6524,17 @@ export class AgentTeamLedger {
       if (transition.kind === 'rejected' || !isDeepStrictEqual(transition.whiteboard, operation.data.whiteboard)) {
         throw new Error('invalid Task whiteboard projection')
       }
+      const defines = operation.data.command.kind === 'define'
+      const changed = !isDeepStrictEqual(operation.data.whiteboard, projection.taskWhiteboards.get(taskRef))
+      if (changed && defines && operation.data.activity === undefined) throw new Error('invalid Task whiteboard activity')
+      if (operation.data.activity !== undefined) {
+        if (!changed || !defines) throw new Error('invalid Task whiteboard activity')
+        const expected = whiteboardActivityFrom(operation.data.activity.activityRef, actorMemberId(), priorTask,
+          projection.taskWhiteboards.get(taskRef), operation.data.whiteboard, operation.sequence)
+        if (!isDeepStrictEqual(expected, operation.data.activity)) throw new Error('invalid Task whiteboard activity')
+      }
       if (!this.sameStoredInbox(operation.data.inbox, this.inboxDelta())) throw new Error('invalid Task whiteboard inbox projection')
-      this.validateInboxDelta(operation.data.inbox, projection, refs, [], [], [])
+      this.validateInboxDelta(operation.data.inbox, projection, refs, [], [], operation.data.activity === undefined ? [] : [operation.data.activity])
       return
     }
     if (operation.kind === 'team/reminder-raised') {
@@ -7435,7 +7492,7 @@ export class AgentTeamLedger {
       return
     }
     if (operation.kind === 'team/task-whiteboard-changed') {
-      // A whiteboard write appends no Activity fact: it changes a cell, not the Task's story.
+      if (operation.data.activity !== undefined) this.appendActivityFact(target, operation.data.activity, operation.occurredAt)
       target.taskWhiteboards.set(operation.data.taskRef, operation.data.whiteboard)
       target.threads.set(operation.data.thread.threadRef, operation.data.thread)
       this.recordAttentionObservations(target, operation, operation.data.inbox)
@@ -10074,8 +10131,9 @@ export class AgentTeamLedger {
       if (claimed) return { kind: 'rejected', reason: 'whiteboard-timing' }
       const shape = whiteboardDefineShape(write.goal, write.gates)
       if ('fault' in shape) return { kind: 'rejected', reason: 'whiteboard-shape' }
-      if ((prior?.gates ?? []).some(gate => gate.signedBy !== undefined)) return { kind: 'rejected', reason: 'whiteboard-timing' }
-      return { kind: 'accepted', whiteboard: createdWhiteboard(actor, shape, occurredAt) }
+      // Re-saving the same promise is not a rewrite: bumping the version would demand every signature again.
+      if (sameWhiteboardDefinition(prior, shape)) return { kind: 'accepted', whiteboard: prior }
+      return { kind: 'accepted', whiteboard: redefinedWhiteboard(prior, actor, shape, occurredAt) }
     }
     const isHuman = actor === AGENT_TEAM_HUMAN_MEMBER_ID
     if (write.kind === 'appendAttempt') {
@@ -10087,6 +10145,7 @@ export class AgentTeamLedger {
         ...(prior?.goal === undefined ? {} : { goal: prior.goal }),
         gates: prior?.gates ?? Object.freeze([]),
         attempts: Object.freeze([...(prior?.attempts ?? []), Object.freeze({ text, author: actor, at: occurredAt })]),
+        ...(prior?.version === undefined ? {} : { version: prior.version }),
       }) }
     }
     if (!isHuman && (!this.isProjectOwnerFrom(projection, task.projectRef, actor) || this.heldTaskClaimFrom(projection, task.taskRef, actor))) {
@@ -10094,14 +10153,18 @@ export class AgentTeamLedger {
     }
     const gate = (prior?.gates ?? []).find(candidate => candidate.gateId === write.gateId)
     if (gate === undefined) return { kind: 'rejected', reason: 'whiteboard-shape' }
+    if (write.version !== undefined && write.version !== (prior?.version ?? 1)) {
+      return { kind: 'rejected', reason: 'whiteboard-version' }
+    }
     if (gate.signedBy !== undefined && gate.signedBy !== actor) return { kind: 'rejected', reason: 'whiteboard-writer' }
     const signed = write.checked
-      ? gate.signedBy === actor ? gate : Object.freeze({ ...gate, signedBy: actor, signedAt: occurredAt })
+      ? gate.signedBy === actor ? gate : Object.freeze({ gateId: gate.gateId, label: gate.label, signedBy: actor, signedAt: occurredAt })
       : Object.freeze({ gateId: gate.gateId, label: gate.label })
     return { kind: 'accepted', whiteboard: Object.freeze({
       ...(prior?.goal === undefined ? {} : { goal: prior.goal }),
       gates: Object.freeze((prior?.gates ?? []).map(candidate => candidate.gateId === gate.gateId ? signed : candidate)),
       ...(prior?.attempts === undefined ? {} : { attempts: prior.attempts }),
+      ...(prior?.version === undefined ? {} : { version: prior.version }),
     }) }
   }
 
@@ -10111,11 +10174,9 @@ export class AgentTeamLedger {
   }
 
   /**
-   * The receipts one operation commits, derived before the operation is applied
-   * and re-derived identically during strict replay. Both callers read the same
-   * walk over the operation's own committed fields (`controlSourcesOf`) and the
-   * same recipient rules, so a receipt can never describe a state the operation
-   * did not commit.
+   * The receipts one operation commits: derived before the operation is applied and re-derived identically
+   * during strict replay, from the same walk over its committed fields and the same recipient rules, so a
+   * receipt can never describe a state the operation did not commit.
    */
   private controlReceiptsFor(projection: Projection, operation: AgentTeamOperation): readonly AgentTeamControlFact[] {
     if (projection.rulesVersion < 3) return Object.freeze([])

@@ -387,6 +387,11 @@ export function formatActivity(activity: AgentTeamActivity, options: {
   if (activity.kind === 'done') return options.t('activityClaimDone', { actor, direction })
   if (activity.kind === 'release') return options.t('activityClaimReleased', { actor, direction })
   if (activity.kind === 'claims_released') return options.t('activityClaimsReleased', { actor, count: activity.claimRefs.length })
+  if (activity.kind === 'whiteboard') {
+    return activity.goalChanged
+      ? options.t(activity.gatesChanged ? 'activityWhiteboardBoth' : 'activityWhiteboardGoal', { actor })
+      : options.t('activityWhiteboardGates', { actor })
+  }
   throw new Error(`unknown Team Activity kind: ${(activity as { kind: string }).kind}`)
 }
 
