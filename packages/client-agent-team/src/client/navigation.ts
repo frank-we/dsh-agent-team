@@ -301,7 +301,6 @@ export class TeamNavigation {
       ...base,
       ...(face === 'board' ? { board: true } : {}),
       ...(face === 'inbox' ? { inbox: true } : {}),
-      // The Project face carries the discussion panel that was open underneath it.
       ...(face === 'project' && projectRef !== undefined ? {
         projectRef,
         ...(projectTab === undefined ? {} : { projectTab }),
