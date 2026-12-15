@@ -53,6 +53,36 @@ function shippedRow(): Row {
   return found
 }
 
+/**
+ * The single switch of the activation seam (A0). Unset ⇒ this file behaves exactly as it did
+ * before: same rows, same assertions, green. Set ⇒ only the row's module specifier becomes
+ * unresolvable, so nothing about the tested semantics changes.
+ */
+const ACTIVATION_FAULT = process.env.TEAM_PRESET_FAULT === 'unresolvable'
+const FAULT_SPECIFIER = 'qa-activation-fault-445'
+
+/** A2 evidence. Built only when the activation assertion is already failing, never on a green run. */
+async function activationFailure(
+  ctx: Context, expectedName: string, specifier: string, entryPresent: boolean,
+): Promise<string> {
+  const snapshot = [...ctx.loader.entries()]
+    .map(candidate => `  ${candidate.options.id ?? '<anonymous>'} ${candidate.options.name} fiber=${candidate.fiber ? `state ${candidate.fiber.state}` : 'none'}`)
+  let importOutcome: string
+  try {
+    await import(specifier)
+    importOutcome = `a plain import(${specifier}) succeeds ⇒ the failure sits inside the loader's own import, not in resolution`
+  } catch (error) {
+    const { code, message } = error as { code?: string, message?: string }
+    importOutcome = `import(${specifier}) threw ${code ?? '<no code>'}: ${message ?? String(error)}`
+  }
+  return [
+    `entry for name ${expectedName}: ${entryPresent ? 'present, but its fiber never appeared' : 'absent from the loader entries'}`,
+    `entries() snapshot (${snapshot.length}):`,
+    ...snapshot,
+    importOutcome,
+  ].join('\n')
+}
+
 class KeylessAdapter extends LlmAdapter {
   readonly summaries: GenerateOptions[] = []
 
@@ -90,12 +120,14 @@ describe('the preset compaction row', () => {
     ctx.llm.registerAdapter([ROUTE, SUMMARY_ROUTE], adapter)
 
     const row = shippedRow()
+    const expectedName = row.name ?? '<the shipped row carries no name>'
     const profile = await mkdtemp(join(tmpdir(), 'dsh-preset-compaction-'))
     cleanups.push(() => rm(profile, { recursive: true, force: true }))
     await symlink(join(root, 'node_modules'), join(profile, 'node_modules'), 'dir')
     const configPath = join(profile, 'cordis.yml')
     await writeFile(configPath, yaml.stringify([{
       ...row,
+      ...(ACTIVATION_FAULT ? { name: FAULT_SPECIFIER } : {}),
       config: {
         ...row.config,
         modelPolicies: [{
@@ -115,7 +147,12 @@ describe('the preset compaction row', () => {
     await ctx.loader.create({ name: 'cordis:include', config: { path: pathToFileURL(configPath).href } })
     await ctx.loader.await()
     const entry = [...ctx.loader.entries()].find(candidate => candidate.options.name === row.name)
-    expect(entry?.fiber?.state, 'the preset row did not activate').toBeDefined()
+    const activationState = entry?.fiber?.state
+    const activationDetail = activationState === undefined
+      ? 'the preset row did not activate\n'
+        + await activationFailure(ctx, expectedName, ACTIVATION_FAULT ? FAULT_SPECIFIER : expectedName, entry !== undefined)
+      : 'the preset row did not activate'
+    expect(activationState, activationDetail).toBeDefined()
     const Engine = (entry?.moduleNamespace as { default?: typeof BasicCompactionEngine } | undefined)?.default
     expect(Engine).toBeDefined()
     expect(ctx.get('compaction')).toBeInstanceOf(Engine)
