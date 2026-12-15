@@ -252,6 +252,13 @@ export type AgentTeamMemberDiagnosticSlot =
   | 'optional-tools-apply'
   | 'notification-stopped'
 
+export interface AgentTeamClientSessionReset {
+  readonly sessionId: SessionId
+  readonly droppedInputCount: number
+  readonly liveBefore: boolean
+  readonly switched: boolean
+}
+
 /** Browser-safe Member identity with Host-only paths removed. */
 export type AgentTeamClientMember = Omit<AgentTeamAgentMember, 'privateMemoryPath'>
 
@@ -269,6 +276,8 @@ export interface AgentTeamClientExecutionStatus {
   readonly availability: 'not-started' | 'active' | 'suspended' | 'retired' | 'discarded' | 'unavailable'
   readonly presence: 'available' | 'working' | 'error' | 'unavailable'
   readonly diagnostic?: AgentTeamMemberDiagnostic
+  readonly lastReset?: AgentTeamClientSessionReset
+  readonly strategy?: 'resume' | 'new-session'
 }
 
 export interface AgentTeamClientMemberStatus extends Omit<AgentTeamAgentMemberStatus, 'member'> {

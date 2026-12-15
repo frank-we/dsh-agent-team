@@ -29,6 +29,7 @@ import type {
   AgentTeamThreadRef,
   AgentTeamModelSelection,
   AgentTeamReceiptRef,
+  AgentTeamRequestId,
   AgentTeamManagementGrant,
   AgentTeamManagementGrantRef,
   AgentTeamManagedModelUpdateIntent,
@@ -126,6 +127,20 @@ export interface AgentTeamMemberBindingTransitionData {
 export interface AgentTeamMemberBindingReplacedOperation extends AgentTeamOperationBase {
   readonly kind: 'team/member-binding-replaced'
   readonly data: AgentTeamMemberBindingTransitionData
+}
+
+export interface AgentTeamMemberSessionResetIntentOperation extends AgentTeamOperationBase {
+  readonly kind: 'team/member-session-reset-intent'
+  readonly data: {
+    readonly memberId: AgentTeamMemberId
+    readonly workspaceId: WorkspaceId
+    readonly previousSessionId: SessionId
+    readonly previousGeneration: number
+    readonly successorSessionId: SessionId
+    readonly droppedInputIds: readonly string[]
+    readonly liveBefore: boolean
+    readonly dropped: boolean
+  }
 }
 
 export interface AgentTeamMemberBindingRetiredOperation extends AgentTeamOperationBase {
@@ -417,6 +432,19 @@ export interface AgentTeamRouteAdmissionAbandonedOperation extends AgentTeamOper
     readonly attempt: AgentTeamRouteAttempt
     readonly detail: string
   }
+}
+
+export interface AgentTeamHostMemberSessionResetIntentRequest {
+  readonly requestId: AgentTeamRequestId
+  readonly actor: AgentTeamHostActor
+  readonly memberId: AgentTeamMemberId
+  readonly workspaceId: WorkspaceId
+  readonly expectedSessionId: SessionId
+  readonly expectedGeneration: number
+  readonly successorSessionId: SessionId
+  readonly droppedInputIds: readonly string[]
+  readonly liveBefore: boolean
+  readonly dropped: boolean
 }
 
 /** Host-authority write of one prepared route admission attempt. Not a Remote surface: the admission gate calls the ledger directly. */
@@ -941,6 +969,7 @@ export type AgentTeamOperation =
   | AgentTeamMemberAddedOperation
   | AgentTeamMemberBindingCreatedOperation
   | AgentTeamMemberBindingReplacedOperation
+  | AgentTeamMemberSessionResetIntentOperation
   | AgentTeamMemberBindingRetiredOperation
   | AgentTeamMemberExecutionDiscardedOperation
   | AgentTeamMemberBindingSuspendedOperation

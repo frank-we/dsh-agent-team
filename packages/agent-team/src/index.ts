@@ -279,6 +279,7 @@ import type {
   AgentTeamThreadReadRequest,
   AgentTeamThreadReadResult,
   AgentTeamMemberDiagnostic,
+  AgentTeamMemberDiagnosticClass,
   AgentTeamMemberBlocker,
   AgentTeamThreadObservations,
   AgentTeamThreadObservationsRequest,
@@ -434,6 +435,13 @@ type NotificationCause =
  */
 const ORDINARY_READ_OPERATION_KINDS: ReadonlySet<AgentTeamOperation['kind']> = new Set<AgentTeamOperation['kind']>([
   'team/thread-read', 'team/main-stream-read', 'team/control-read',
+])
+
+type RecoveryStrategy = 'resume' | 'new-session' | undefined
+
+/** The failures a retry heals in place; a pause is listed for strategy A alone and judged before this set, never through it. */
+const RESUMABLE_FAILURES: ReadonlySet<AgentTeamMemberDiagnosticClass> = new Set<AgentTeamMemberDiagnosticClass>([
+  'activation', 'preset-composition', 'runtime', 'notification-stopped', 'route-admission-paused',
 ])
 
 /** Both collections of one saved selection flattened to the Client's grant names under one version. */
@@ -1777,13 +1785,29 @@ export default class AgentTeam extends TypertRemoteService {
       })
   }
 
+  private recoveryStrategyAt(address: WorkspaceExecutionKey, status: AgentTeamClientExecutionStatus): RecoveryStrategy {
+    const binding = this.requireLedger().executionBindingOf(address.memberId, address.workspaceId)
+    if (binding === undefined || binding.state === 'suspended' || binding.state === 'retired') return undefined
+    if (binding.state === 'discarded') return 'new-session'
+    if (status.diagnostic?.class === 'route-admission-paused') return 'new-session'
+    if (this.openRouteAttemptOf(address) !== undefined) return 'new-session'
+    const failure = status.diagnostic?.class
+    if (failure === undefined) return undefined
+    return RESUMABLE_FAILURES.has(failure) ? 'resume' : 'new-session'
+  }
+
+  private needsFreshSessionAt(address: WorkspaceExecutionKey): boolean {
+    return this.executionStatusFor(address.memberId, address.workspaceId).strategy === 'new-session'
+  }
+
   private executionStatusFor(memberId: AgentTeamMemberId, workspaceId: WorkspaceId): AgentTeamClientExecutionStatus {
     const key: WorkspaceExecutionKey = { memberId, workspaceId }
     const ledger = this.requireLedger()
     const binding = ledger.executionBindingOf(memberId, workspaceId)
     const actual = this.actualExecutionAgentAt(key)
     const held = this.executionOwners.lookup(key)?.handle
-    return projectWorkspaceExecution({
+    const reset = ledger.memberSessionResetOf(memberId, workspaceId)
+    const projected = projectWorkspaceExecution({
       workspaceId,
       memberState: ledger.getMember(memberId)?.state ?? 'inactive',
       binding,
@@ -1791,7 +1815,10 @@ export default class AgentTeam extends TypertRemoteService {
       rollover: binding?.state === 'active' && actual === undefined && held !== undefined && held.agent.session.id !== binding.currentSessionId,
       diagnostics: this.diagnostics.read(key),
       noticeStop: this.noticeStopTextOf(key),
+      ...(reset === undefined ? {} : { lastReset: reset }),
     })
+    const strategy = this.recoveryStrategyAt(key, projected)
+    return strategy === undefined ? projected : Object.freeze({ ...projected, strategy })
   }
 
   private noticeStopTextOf(key: WorkspaceExecutionKey): string | undefined {
@@ -2484,13 +2511,13 @@ export default class AgentTeam extends TypertRemoteService {
     const address = Object.freeze({ memberId: request.memberId, workspaceId: request.workspaceId })
     const held = ledger.executionBindingOf(request.memberId, request.workspaceId)
     if (held === undefined) return rejected('no-binding')
-    // A discarded binding is an older datum: its recovery is its own action, and answering a no-op here would hide that.
-    if (held.state !== 'active') return rejected('binding-discarded')
+    if (held.state === 'suspended' || held.state === 'retired') return rejected('binding-unavailable')
     if (this.executionRunningAt(address)) return rejected('running')
     // A request that already committed its transition never re-meets the fresh preconditions.
     const replayed = this.requireLedger().operationCommittedBy(request.requestId) !== undefined
     const open = replayed ? undefined : this.openRouteAttemptOf(address)
-    if (!replayed && open === undefined) return rejected('no-open-attempt')
+    // A healthy address has nothing to reset, and a second click on one must not switch its Session again.
+    if (!replayed && open === undefined && !this.needsFreshSessionAt(address)) return rejected('no-open-attempt')
     // The caller's own request id is this action's identity: two callers never merge on one attempt, a
     // replay answers the result its request already produced, and an interrupted one only re-does the
     // Host effects it had not finished. The ledger's own records keep their attempt-keyed identities.
@@ -2499,12 +2526,17 @@ export default class AgentTeam extends TypertRemoteService {
       const settled = this.requireLedger().getMember(request.memberId)
       if (settled === undefined || settled.state !== 'enabled') return rejected('member-not-enabled')
       const bound = this.requireLedger().executionBindingOf(request.memberId, request.workspaceId)
-      if (bound === undefined || bound.state !== 'active') return rejected('binding-discarded')
+      if (bound === undefined) return rejected('no-binding')
+      if (bound.state === 'suspended' || bound.state === 'retired') return rejected('binding-unavailable')
       const handle = this.executionHandleAt(address)
       if (this.executionRunningAt(address)) return rejected('running')
       // A retry after an unresolved address re-enters with the successor already bound: the transition
       // this request committed answers for itself, and only the abandonment is left to land.
       const stored = this.requireLedger().operationCommittedBy(requestId)
+      const storedIntent = this.requireLedger().sessionResetIntentOf(requestId)
+      if (storedIntent !== undefined && (storedIntent.memberId !== address.memberId || storedIntent.workspaceId !== address.workspaceId)) {
+        throw new Error(`agent-team: request id '${String(requestId)}' was reused with a different operation or payload`)
+      }
       const transitioned = stored !== undefined
       // Ownership, not existence: a stored record answers for this request only when it is this address's own
       // rebind onto the Binding it holds; any other committed operation under this id is a caller violation the ledger answers as a collision.
@@ -2524,10 +2556,6 @@ export default class AgentTeam extends TypertRemoteService {
             && (view.status === 'prepared' || view.status === 'paused' || view.status === 'abandoned'))
           .at(-1)
         : this.openRouteAttemptOf(address)
-      if (attempt === undefined) return rejected('no-open-attempt')
-      // Without a live generation there is no cancel site, so the old durable queue would only sit in the
-      // retired Session instead of being discarded message by message: a switch that cannot discard it cleanly is refused.
-      if (!transitioned && handle === undefined && attempt.pendingMessageIds.length > 0) return rejected('pending-input-uncanceled')
       // The binding record names the successor, but the Host effects — retiring the old generation
       // before the successor can take over, then activating it — are proven only by the live state,
       // so a retry re-enters here and completes whichever of them is missing before the address recovers.
@@ -2549,7 +2577,22 @@ export default class AgentTeam extends TypertRemoteService {
           }
         }
       }
+      const alreadyDropped = this.requireLedger().droppedInputIdsOf(request.memberId, request.workspaceId)
+      const frozenInputIds = storedIntent?.droppedInputIds
+        ?? [...new Set([...(attempt?.pendingMessageIds ?? []), ...(handle === undefined ? [] : this.queuedInputOf(handle.agent).map(message => message.id))])]
+          .filter(id => !alreadyDropped.has(id))
       if (!transitioned) {
+        const successor = storedIntent?.successorSessionId ?? this.newAddressSessionId()
+        try {
+          await this.requireLedger().recordMemberSessionResetIntent({
+            requestId, actor: agentTeamHostActor(), memberId: request.memberId, workspaceId: request.workspaceId,
+            expectedSessionId: bound.currentSessionId, expectedGeneration: bound.generation,
+            successorSessionId: successor, droppedInputIds: frozenInputIds, liveBefore: storedIntent?.liveBefore ?? handle !== undefined,
+            dropped: false,
+          })
+        } catch {
+          return rejected('restart-refused')
+        }
         // The old generation's pending input leaves here message by message: the default cancel discards
         // each with a logged splice, and one it cannot discard refuses the switch — no successor inherits it.
         if (handle !== undefined) {
@@ -2565,7 +2608,17 @@ export default class AgentTeam extends TypertRemoteService {
           }
           if (!cleared) return rejected('pending-input-uncanceled')
         }
-        const successor = this.newAddressSessionId()
+        // The discard is proven from here on: a switch that then refuses still owes the reader this number.
+        try {
+          await this.requireLedger().recordMemberSessionResetIntent({
+            requestId, actor: agentTeamHostActor(), memberId: request.memberId, workspaceId: request.workspaceId,
+            expectedSessionId: bound.currentSessionId, expectedGeneration: bound.generation,
+            successorSessionId: successor, droppedInputIds: frozenInputIds, liveBefore: storedIntent?.liveBefore ?? handle !== undefined,
+            dropped: true,
+          })
+        } catch {
+          return Object.freeze({ kind: 'unresolved' as const, status: this.memberStatus(this.requireLedger().getMember(request.memberId) ?? member) })
+        }
         let recycled: Awaited<ReturnType<AgentTeamLedger['replaceExecutionBinding']>>
         try {
           recycled = await this.requireLedger().replaceExecutionBinding({
@@ -2599,8 +2652,15 @@ export default class AgentTeam extends TypertRemoteService {
       }
       // Only now, with the successor alive and still reading the pause, does the attempt's abandonment
       // land: the block the successor saw was the honest one.
+      const committed = (): AgentTeamOperationReceipt => {
+        const receipt = this.requireLedger().committedReceiptOf(requestId)
+        if (receipt === undefined) throw new Error(`agent-team: the Session switch of '${member.handle}' left no committed record to answer for it`)
+        return receipt
+      }
       let receipt: AgentTeamOperationReceipt
-      try {
+      if (attempt === undefined) {
+        receipt = committed()
+      } else try {
         receipt = await this.routeAttemptRecords(request.memberId, request.workspaceId).abandoned(attempt.attempt, AgentTeam.ABANDON_DETAIL)
       } catch {
         // The successor is bound but the pause is still owed: the address reports unresolved, and the same request retries into a resolution.
@@ -2608,10 +2668,13 @@ export default class AgentTeam extends TypertRemoteService {
       }
       // The fold holds no paused attempt any more, so the pause diagnostic this address reported is resolved; any other diagnostic stays.
       this.diagnostics.clear(address, 'routePause')
+      const liveAfter = this.executionHandleFor(address)
+      if (liveAfter !== undefined) this.executionModels.read(address, liveAfter.agent)?.admission?.released()
       return Object.freeze({
         kind: 'restarted' as const,
         receipt,
         status: this.memberStatus(this.requireLedger().getMember(request.memberId) ?? member),
+        droppedInputCount: frozenInputIds.length,
       })
     })
   }

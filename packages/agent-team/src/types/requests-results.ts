@@ -541,10 +541,10 @@ export type AgentTeamAbandonMemberSessionRejection =
   | 'running'
   /** The address holds no live generation to abandon for. */
   | 'no-binding'
-  /** The binding was already discarded: an older datum, whose recovery is its own action. */
-  | 'binding-discarded'
+  /** The binding is suspended or retired: this action switches an active or a discarded one, never those. */
+  | 'binding-unavailable'
   | 'member-not-enabled'
-  /** The address holds no attempt whose outcome this ledger cannot already prove. */
+  /** The address is healthy and holds no attempt: a switch here would discard a Session nothing asked to replace. */
   | 'no-open-attempt'
   /** The old generation's pending input could not be discarded, so the switch was not started. */
   | 'pending-input-uncanceled'
@@ -553,11 +553,16 @@ export type AgentTeamAbandonMemberSessionRejection =
 
 export type AgentTeamAbandonMemberSessionResult =
   /** The successor is bound and the attempt is abandoned: the address can take work again. */
-  | { readonly kind: 'restarted'; readonly receipt: AgentTeamOperationReceipt; readonly status: AgentTeamAgentMemberStatus }
+  | {
+    readonly kind: 'restarted'
+    readonly receipt: AgentTeamOperationReceipt
+    readonly status: AgentTeamAgentMemberStatus
+    readonly droppedInputCount: number
+  }
   /**
-   * The successor is bound but the attempt's abandonment did not land, so the pause this
-   * address owes is still owed: the same request retries and converges, and the block a
-   * reader sees is the honest one.
+   * The switch has not finished: the successor is bound and the attempt not yet abandoned, or the
+   * input already left and the record of it did not land. Either way the same request re-enters and
+   * converges, and a refusal would claim a switch that never moved the address.
    */
   | { readonly kind: 'unresolved'; readonly status: AgentTeamAgentMemberStatus }
   | { readonly kind: 'rejected'; readonly reason: AgentTeamAbandonMemberSessionRejection }

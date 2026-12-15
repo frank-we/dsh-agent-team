@@ -1,6 +1,8 @@
 import type { SessionId } from '@deepseek-ai/dsh-session'
 import type { PropsLocale, PropsRuntime } from '@deepseek-ai/dsh-client-ui-slots'
 import type {
+  AgentTeamAbandonMemberSessionRequest,
+  AgentTeamAbandonMemberSessionResult,
   AgentTeamAddMemberFromProfileRequest,
   AgentTeamAddMemberFromProfileResult,
   AgentTeamAddMemberRequest,
@@ -185,6 +187,7 @@ export type TeamSidebarProps = PropsRuntime<'sidebar.workspaces'>
     memberAdoptedPersona: (request: AgentTeamMemberAdoptedPersonaRequest) => Promise<RemoteResult<AgentTeamMemberAdoptedPersonaResult>>
     memberMemoryFile: (request: AgentTeamMemberMemoryFileRequest) => Promise<RemoteResult<AgentTeamMemberMemoryFileResult>>
     recoverMember: (request: AgentTeamRecoverMemberRequest) => Promise<RemoteResult<AgentTeamRecoverMemberResult>>
+    abandonMemberSession: (request: AgentTeamAbandonMemberSessionRequest) => Promise<RemoteResult<AgentTeamAbandonMemberSessionResult>>
     archiveMember: (request: AgentTeamArchiveMemberRequest) => Promise<RemoteResult<AgentTeamArchiveMemberResult>>
     joinWorkspace: (request: AgentTeamJoinWorkspaceRequest) => Promise<RemoteResult<AgentTeamJoinWorkspaceResult>>
     leaveWorkspace: (request: AgentTeamLeaveWorkspaceRequest) => Promise<RemoteResult<AgentTeamLeaveWorkspaceResult>>

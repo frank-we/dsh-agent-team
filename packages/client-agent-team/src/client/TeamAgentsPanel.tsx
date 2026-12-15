@@ -1,6 +1,7 @@
 import type { SessionId } from '@deepseek-ai/dsh-session'
 import { Fragment, useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
 import type {
+  AgentTeamAbandonMemberSessionRejection,
   AgentTeamAddMemberFromProfileRequest,
   AgentTeamAddMemberRequest,
   AgentTeamCheckMemberModelRouteResult,
@@ -14,6 +15,7 @@ import type { WorkspaceId } from '@deepseek-ai/dsh-api-workspace-controller/clie
 import { Button, IconArchiveOutlineRegular, IconEditOutlineRegular, IconPlayOutlineRegular, IconPlusOutlineRegular, IconRefreshOutlineRegular, Input, Modal, Tooltip } from '@deepseek-ai/dsh-client-ui-primitives'
 import type { TeamSidebarProps } from './slots.ts'
 import { memberExecutionView, type MemberExecutionView } from './memberExecution.ts'
+import type { TeamKey } from './locales.ts'
 import { BlockerDetail } from './blocker-detail.tsx'
 import { TeamMemberIdentity } from './TeamMemberRow.tsx'
 import { SortableRow, useSidebarRowDrag } from './sidebar-drag.tsx'
@@ -63,6 +65,7 @@ interface TeamAgentsPanelProps {  readonly workspaceId: WorkspaceId
   readonly grantMemberManagement: TeamSidebarProps['grantMemberManagement']
   readonly revokeMemberManagement: TeamSidebarProps['revokeMemberManagement']
   readonly recoverMember: TeamSidebarProps['recoverMember']
+  readonly abandonMemberSession: TeamSidebarProps['abandonMemberSession']
   readonly archiveMember: TeamSidebarProps['archiveMember']
   readonly joinWorkspace: TeamSidebarProps['joinWorkspace']
   readonly leaveWorkspace: TeamSidebarProps['leaveWorkspace']
@@ -160,7 +163,7 @@ function useMemberSessionFollow(
   }, [])
 }
 
-export function TeamAgentsPanel({ workspaceId, workspaceNameOf, loadMembers, subscribeChanges, addMember, addMemberFromProfile, updateMember, memberModelTarget, submitMemberModelTarget, memberProfiles, memberToolOptions, memberMemory, memberMemoryFile, memberAdoptedPersona, submitMemberToolSelection, managementGrants, grantMemberManagement, revokeMemberManagement, recoverMember, archiveMember, joinWorkspace, leaveWorkspace, loadModels, checkModelRoute, memberSessionId, openMemberSession, onCreatingChange, t }: TeamAgentsPanelProps) {
+export function TeamAgentsPanel({ workspaceId, workspaceNameOf, loadMembers, subscribeChanges, addMember, addMemberFromProfile, updateMember, memberModelTarget, submitMemberModelTarget, memberProfiles, memberToolOptions, memberMemory, memberMemoryFile, memberAdoptedPersona, submitMemberToolSelection, managementGrants, grantMemberManagement, revokeMemberManagement, recoverMember, abandonMemberSession, archiveMember, joinWorkspace, leaveWorkspace, loadModels, checkModelRoute, memberSessionId, openMemberSession, onCreatingChange, t }: TeamAgentsPanelProps) {
   const [members, setMembers] = useState<readonly AgentTeamClientMemberStatus[]>([])
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState<string>()
@@ -582,7 +585,7 @@ export function TeamAgentsPanel({ workspaceId, workspaceNameOf, loadMembers, sub
         <div className={css.agentList} data-agent-list="">
           {orderedMembers.map(status => (
             <SortableRow key={status.member.memberId} drag={drag} orderKey={status.member.memberId}>
-              <AgentRow workspaceId={workspaceId} {...(workspaceNameOf === undefined ? {} : { workspaceNameOf })} leaveWorkspace={leaveWorkspace} status={status} {...(memberSessionId === undefined ? {} : { current: sessionFor(status, workspaceId)?.sessionId === memberSessionId })} updateMember={updateMember} memberModelTarget={memberModelTarget} submitMemberModelTarget={submitMemberModelTarget} memberProfiles={memberProfiles} memberToolOptions={memberToolOptions} memberMemory={memberMemory} memberMemoryFile={memberMemoryFile} memberAdoptedPersona={memberAdoptedPersona} submitMemberToolSelection={submitMemberToolSelection} managementGrants={managementGrants} grantMemberManagement={grantMemberManagement} revokeMemberManagement={revokeMemberManagement} memberStatuses={members} subscribeChanges={subscribeChanges} recoverMember={recoverMember} archiveMember={archiveMember} loadModels={loadModels} openMemberSession={openMemberSession} onUpdated={refresh} refreshedRoster={() => installedRoster.current} t={t} />
+              <AgentRow workspaceId={workspaceId} {...(workspaceNameOf === undefined ? {} : { workspaceNameOf })} leaveWorkspace={leaveWorkspace} status={status} {...(memberSessionId === undefined ? {} : { current: sessionFor(status, workspaceId)?.sessionId === memberSessionId })} updateMember={updateMember} memberModelTarget={memberModelTarget} submitMemberModelTarget={submitMemberModelTarget} memberProfiles={memberProfiles} memberToolOptions={memberToolOptions} memberMemory={memberMemory} memberMemoryFile={memberMemoryFile} memberAdoptedPersona={memberAdoptedPersona} submitMemberToolSelection={submitMemberToolSelection} managementGrants={managementGrants} grantMemberManagement={grantMemberManagement} revokeMemberManagement={revokeMemberManagement} memberStatuses={members} subscribeChanges={subscribeChanges} recoverMember={recoverMember} abandonMemberSession={abandonMemberSession} archiveMember={archiveMember} loadModels={loadModels} openMemberSession={openMemberSession} onUpdated={refresh} refreshedRoster={() => installedRoster.current} t={t} />
             </SortableRow>
           ))}
         </div>
@@ -598,7 +601,28 @@ export function TeamAgentsPanel({ workspaceId, workspaceNameOf, loadMembers, sub
   )
 }
 
-function AgentRow({ workspaceId, leaveWorkspace, status, current, refreshedRoster, workspaceNameOf, updateMember, memberModelTarget, submitMemberModelTarget, memberProfiles, memberToolOptions, memberMemory, memberMemoryFile, memberAdoptedPersona, submitMemberToolSelection, managementGrants, grantMemberManagement, revokeMemberManagement, memberStatuses, subscribeChanges, recoverMember, archiveMember, loadModels, openMemberSession, onUpdated, t }: {
+/** A refusal that weighed no attempt answers what cannot be done now and when it can — never the input state, which only a result row speaks, and never a verdict on an outcome nobody confirmed; 'no-binding' is absent because nothing removes a Binding, so no screen reaches it — whoever adds that removal restores this mapping first and keeps "still there" off a session-less address. The calm answer waits until this row's own block has left, because beside a live button it denies that button, and any notice yields to the row's own result line, which carries the count this click proved. */
+function resetDirectionKeyOf(reason: AgentTeamAbandonMemberSessionRejection):
+  'executionResetRunning' | 'executionResetMemberNotEnabled' | undefined {
+  switch (reason) {
+    case 'running': return 'executionResetRunning'
+    case 'member-not-enabled': return 'executionResetMemberNotEnabled'
+    default: return undefined
+  }
+}
+
+/** Which attempt a result line came from: two reads of one record read equal, two attempts never do — the successor Session is theirs, and two different attempts can discard the same number. */
+function resetRecordKey(reset: ReturnType<typeof memberExecutionView>['lastReset']): string {
+  return reset === undefined ? '' : `${String(reset.sessionId)}|${reset.switched}|${reset.droppedInputCount}|${reset.liveBefore}`
+}
+
+function resetSentenceOf(reset: NonNullable<ReturnType<typeof memberExecutionView>['lastReset']>): TeamKey {
+  if (!reset.switched) return reset.droppedInputCount > 0 ? 'executionResetRefused' : 'executionResetRefusedNoDrops'
+  if (reset.liveBefore) return reset.droppedInputCount > 0 ? 'executionResetSwitched' : 'executionResetSwitchedNoDrops'
+  return reset.droppedInputCount > 0 ? 'executionResetStarted' : 'executionResetStartedNoDrops'
+}
+
+function AgentRow({ workspaceId, leaveWorkspace, status, current, refreshedRoster, workspaceNameOf, updateMember, memberModelTarget, submitMemberModelTarget, memberProfiles, memberToolOptions, memberMemory, memberMemoryFile, memberAdoptedPersona, submitMemberToolSelection, managementGrants, grantMemberManagement, revokeMemberManagement, memberStatuses, subscribeChanges, recoverMember, abandonMemberSession, archiveMember, loadModels, openMemberSession, onUpdated, t }: {
   readonly workspaceId: WorkspaceId
   readonly leaveWorkspace: TeamSidebarProps['leaveWorkspace']
   readonly status: AgentTeamClientMemberStatus
@@ -620,6 +644,7 @@ function AgentRow({ workspaceId, leaveWorkspace, status, current, refreshedRoste
   readonly memberStatuses: readonly AgentTeamClientMemberStatus[]
   readonly subscribeChanges: TeamSidebarProps['subscribeChanges']
   readonly recoverMember: TeamSidebarProps['recoverMember']
+  readonly abandonMemberSession: TeamSidebarProps['abandonMemberSession']
   readonly archiveMember: TeamSidebarProps['archiveMember']
   readonly loadModels: TeamSidebarProps['loadModels']
   readonly openMemberSession: TeamSidebarProps['openMemberSession']
@@ -632,6 +657,7 @@ function AgentRow({ workspaceId, leaveWorkspace, status, current, refreshedRoste
   const [dialog, setDialog] = useState<'edit' | 'memory' | 'management'>()
   const [archiving, setArchiving] = useState(false)
   const [rowAlert, setRowAlert] = useState<string>()
+  const [sessionNotice, setSessionNotice] = useState<{ readonly text: string; readonly tip?: string; readonly nothingLeft?: true }>()
   const [archivePending, setArchivePending] = useState(false)
   const [archiveStalled, setArchiveStalled] = useState(false)
   /** The request id this confirmation window owns: a retry inside the window replays it, a new window mints another. */
@@ -708,10 +734,7 @@ function AgentRow({ workspaceId, leaveWorkspace, status, current, refreshedRoste
       // The result confirms the request only: recovery comes from the projection the refresh installs, never from the result's origin or the row's pre-refresh snapshot.
       const after = refreshedRoster().find(entry => entry.member.memberId === status.member.memberId)
       const afterView = after === undefined ? undefined : memberExecutionView(after, workspaceId)
-      // A start refuses in three shapes — a source that never resolved (not-started), a composition that failed
-      // (unavailable under its own Binding), and a row missing from the refreshed roster. Only start reports the third;
-      // that branch is unobservable today (a dropped row unmounts the AgentRow and takes the alert's host with it), so
-      // the wording is an intent for a panel-level notice, not a user-visible promise. Restart keeps the silent clear.
+      // A start refuses in three shapes — not-started, unavailable under its own Binding, a row missing from the refreshed roster — and only the third is unobservable today (a dropped row unmounts the alert's host). Restart keeps the silent clear.
       const refused = action === 'start'
         ? afterView === undefined || afterView.availability === 'unavailable' || afterView.availability === 'not-started'
         : afterView !== undefined && afterView.availability === 'unavailable'
@@ -726,6 +749,55 @@ function AgentRow({ workspaceId, leaveWorkspace, status, current, refreshedRoste
     } catch (cause) {
       setRowAlert(t(wording.failed, { message: cause instanceof Error ? cause.message : String(cause) }))
     }
+  }
+  const startNewSession = async (): Promise<void> => {
+    // An unconfirmed outcome and a half-done switch claim only this much: refresh. Neither the Session nor the input was read here.
+    const unsettled = { text: t('executionResetUnsettled') } as const
+    // What this row said before the click: a record that was already there is somebody else's outcome and cannot speak for this attempt.
+    const before = resetRecordKey(view.lastReset)
+    let result: Awaited<ReturnType<typeof abandonMemberSession>>
+    try {
+      result = await abandonMemberSession({
+        requestId: mintRequestId(),
+        workspaceId,
+        memberId: status.member.memberId,
+      })
+    } catch (cause) {
+      setSessionNotice({ ...unsettled, tip: cause instanceof Error ? cause.message : String(cause) })
+      return
+    }
+    if (!result.ok) {
+      setSessionNotice({ ...unsettled, tip: result.error.message })
+      return
+    }
+    // The read below only tells the row what to draw; its failure proves nothing about the switch it reports on.
+    try { await onUpdated() } catch { /* stale row; the result still decides the sentence */ }
+    const outcome = result.value
+    const direction = outcome.kind === 'rejected' ? resetDirectionKeyOf(outcome.reason) : undefined
+    if (direction !== undefined) {
+      // This click's own answer: it explains the entry the reader just pressed, so it never yields to an older result line.
+      setSessionNotice({ text: t(direction) })
+      return
+    }
+    // The record this attempt itself left, if any: only that one may speak in place of the sentence below.
+    const row = refreshedRoster().find(entry => entry.member.memberId === status.member.memberId)
+    const afterView = row === undefined ? undefined : memberExecutionView(row, workspaceId)
+    const wrote = resetRecordKey(afterView?.lastReset) !== before
+    if (outcome.kind === 'unresolved') {
+      setSessionNotice(wrote ? undefined : unsettled)
+      return
+    }
+    if (outcome.kind === 'rejected') {
+      // A refusal that wrote a record is spoken for by the row's own line, count and all; "still there" needs a Session to hold it.
+      if (outcome.reason === 'no-open-attempt') {
+        setSessionNotice({ text: t('executionResetNothingToSave'), nothingLeft: true })
+        return
+      }
+      setSessionNotice(wrote ? undefined : { text: t('executionResetRefusedNoDrops'), tip: outcome.reason })
+      return
+    }
+    setSessionNotice(undefined)
+    if (current === true && afterView?.openable === true && afterView.sessionId !== undefined) openMemberSession(afterView.sessionId)
   }
   /**
    * Submit one confirmation and report its outcome to the window that is still looking.
@@ -776,9 +848,8 @@ function AgentRow({ workspaceId, leaveWorkspace, status, current, refreshedRoste
     observedFlight.current = flight
     void settleArchive(flight.requestId, flight)
   }, [departureKey, departures])
-  // A Workspace this Member has not started has no Session to open, and the row says so instead of offering an action
-  // that cannot resolve. Disabling the button would not be honest either: the row styles show no disabled shape, so a
-  // refused click would look exactly like a working one.
+  // A Workspace this Member has not started has no Session to open: the row says so rather than offering an action that
+  // cannot resolve, and draws no disabled shape — a refused click would look exactly like a working one.
   const sessionId = view.sessionId
   // The failure keeps its line whether or not this Workspace has a Session; the missing Session is a second, later fact.
   const locationNote = failureLocationNote(status, view, workspaceId, t)
@@ -788,9 +859,13 @@ function AgentRow({ workspaceId, leaveWorkspace, status, current, refreshedRoste
   ]
   const recoveryState = view.presence === 'error'
     || view.diagnostic?.class === 'notification-stopped'
+    || view.availability === 'discarded'
+    || status.sessions.some(session => session.workspaceId === workspaceId && session.state === 'discarded')
+    || view.diagnostic?.class === 'rollover'
     || (view.availability === 'unavailable' && restartOffered(view))
   const recoveryWorkspace = workspaceNameOf?.(String(workspaceId)) ?? t('profileWorkspaceNameUnknown')
   const blockers = memberBlockers(view)
+  const resetOffered = view.strategy === 'new-session'
   const stoppedAt = blockers.map(blocker => {
     const copy = memberBlockerCopy(blocker)
     const phrase = copy === undefined ? t(formatRiskClass({ diagnostic: blocker }, t).sentenceKey, { member: status.member.handle }) : t(copy.panel)
@@ -818,13 +893,9 @@ function AgentRow({ workspaceId, leaveWorkspace, status, current, refreshedRoste
               { id: 'edit', label: t('editAgent'), icon: <IconEditOutlineRegular /> },
               { id: 'memory', label: t('memberMemorySection') },
               { id: 'management', label: t('managementTitle') },
-              // An address that never started here has no Session to reopen and nothing to restart: it gets its own
-              // entry and its own word, because "restart" would claim a previous run this row never had. A not-started
-              // row that already carries a failure keeps the recovery entry it has — same remote, so one activation
-              // path, two names the row's own state picks between.
-              // The lifecycle conjunct cannot fail today — the projection reports a non-enabled Member as suspended,
-              // retired, or unavailable — and it stays only because it is the one clause that keeps this gate correct
-              // if that early return ever widens.
+              // A not-started address gets its own entry and its own word — "restart" would claim a run this row never had —
+              // while one that already carries a failure keeps the recovery entry it has, on the same remote. The lifecycle
+              // conjunct cannot fail today; it stays so this gate survives a wider early return.
               ...(view.availability === 'not-started' && view.presence === 'unavailable' && status.member.state === 'enabled' ? [{ id: 'start', label: t('startAgentHere'), icon: <IconPlayOutlineRegular /> }] : []),
               { id: 'archive', label: t(withdrawing ? 'withdrawAgent' : 'archiveAgent'), icon: <IconArchiveOutlineRegular size={16} />, danger: true },
             ]}
@@ -854,9 +925,30 @@ function AgentRow({ workspaceId, leaveWorkspace, status, current, refreshedRoste
           </Fragment>)}
         </div>
         <div className={css.executionRecoveryActions} data-recovery-actions>
-          <Button variant="outline" size="sm" onClick={() => { void recover('restart') }}>{t('executionRetry')}</Button>
+          <Button
+            variant="outline"
+            size="sm"
+            onClick={() => { void (resetOffered ? startNewSession() : recover('restart')) }}
+          >
+            {t(resetOffered ? 'executionStartNewSession' : 'executionRetry')}
+          </Button>
         </div>
       </div>}
+      {view.lastReset !== undefined && (
+        <p
+          className={css.editHint}
+          role="status"
+          data-session-reset={!view.lastReset.switched ? 'refused' : view.lastReset.liveBefore ? 'switched' : 'started'}
+          data-session-reset-dropped={view.lastReset.droppedInputCount}
+        >
+          {t(resetSentenceOf(view.lastReset), { count: view.lastReset.droppedInputCount })}
+        </p>
+      )}
+      {sessionNotice !== undefined && !(sessionNotice.nothingLeft === true && recoveryState) && (
+        <p className={css.editHint} role="status" data-session-notice {...(sessionNotice.tip === undefined ? {} : { title: sessionNotice.tip })}>
+          {sessionNotice.text}
+        </p>
+      )}
       {!archiving && rowAlert !== undefined && <div className={css.rowAlert} role="alert">{rowAlert}</div>}
       {archiving && (
         <Modal
