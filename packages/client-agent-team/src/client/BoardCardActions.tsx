@@ -190,6 +190,9 @@ export function BoardCardActions({ item, actions, t }: {
   }
   useDismissOnOutsidePointer(rootRef, open, dismissed => { if (!dismissed) close() }, panelRef)
   useEffect(() => {
+    if (open) panelRef.current?.querySelector('button')?.focus({ preventScroll: true })
+  }, [open])
+  useEffect(() => {
     if (!open) return
     const onEscape = (event: KeyboardEvent): void => { if (event.key === 'Escape') close() }
     document.addEventListener('keydown', onEscape)

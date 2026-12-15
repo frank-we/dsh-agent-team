@@ -352,7 +352,10 @@ describe('the board card dispatches a Task to a Member', () => {
     // the pixel delta itself is a real-layout reading and belongs to the browser lane.
     expect(picker.parentElement).toBe(document.body)
     expect(surface.contains(picker)).toBe(false)
-    // Tab leaves the trigger forward into the rows, so the menu is reachable without a key handler.
+    // A portaled panel is the last thing in body, so Tab from the trigger would walk the rest of the page
+    // before reaching it — order alone proves nothing here. Opening hands the keyboard to the first row
+    // instead, which is what makes the rows reachable by Tab and Space without a key handler of my own.
+    expect(document.activeElement).toBe(within(picker).getByRole('button', { name: 'builder' }))
     expect(trigger.compareDocumentPosition(picker) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
   })
 })
