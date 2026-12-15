@@ -467,6 +467,9 @@ describe('fresh-session recovery over a paused address', () => {
     const requestId2 = requestId('abandon-identity-session')
     const first = await boot.ctx.agentTeam.abandonMemberSession({ requestId: requestId2, memberId: memberId2, workspaceId: boot.workspaceId })
     expect(first.kind).toBe('restarted')
+    // Nothing is waiting on this address, so the switch discards nothing; a count that moved here would be counting
+    // the attempt's own history instead of what this reset really dropped.
+    if (first.kind === 'restarted') expect(first.droppedInputCount).toBe(0)
     // The same request replays to the result it already produced — not to a refusal about a vanished attempt.
     const replay = await boot.ctx.agentTeam.abandonMemberSession({ requestId: requestId2, memberId: memberId2, workspaceId: boot.workspaceId })
     expect(replay).toMatchObject({ kind: 'restarted' })
@@ -518,7 +521,7 @@ describe('fresh-session recovery over a paused address', () => {
     expect(boot.ctx.agentTeam.memberModelTarget({ memberId: memberId2, workspaceId: boot.workspaceId }).application.kind).not.toBe('paused')
   })
 
-  it('refuses an address this Host holds no live Agent for when its attempt records pending input', async () => {
+  it('resets an address this Host holds no live Agent for, and reports the input that reset discards', async () => {
     // This Host has no live Agent for the address: the second boot opens the same durable ledger on its own,
     // so nothing in this process holds a generation for it. The attempt's `pendingMessageIds` are the
     // durable record the prepared operation wrote — seeded here, because a gate-produced pause's queue is
@@ -552,10 +555,19 @@ describe('fresh-session recovery over a paused address', () => {
     expect(reopened.routeAttemptStates().get(attemptId)?.status).toBe('paused')
     const held = reopened.executionBindingOf(memberId2, boot.workspaceId)!
     const result = await boot.ctx.agentTeam.abandonMemberSession({ requestId: requestId('abandon-cold-session'), memberId: memberId2, workspaceId: boot.workspaceId })
-    expect(result).toEqual({ kind: 'rejected', reason: 'pending-input-uncanceled' })
-    // The Binding did not move and the pause still stands: no successor was bound over replayable input.
-    expect(reopened.executionBindingOf(memberId2, boot.workspaceId)).toEqual(held)
-    expect(reopened.routeAttemptStates().get(attemptId)?.status).toBe('paused')
+    // The reset happens even though no cancel site exists to splice the queue message by message: the input is
+    // discarded, and the result says how many. Refusing here was the older contract; it left this address (the shape
+    // a restart leaves, and the shape the two broken Members have) with no way out at all.
+    expect(result.kind).toBe('restarted')
+    if (result.kind !== 'restarted') return
+    expect(result.droppedInputCount).toBe(1)
+    const after = reopened.executionBindingOf(memberId2, boot.workspaceId)!
+    expect(after.generation).toBe(held.generation + 1)
+    expect(after.currentSessionId).not.toBe(held.currentSessionId)
+    expect(reopened.routeAttemptStates().get(attemptId)?.status).toBe('abandoned')
+    // The number is not a value that lives only in this answer: the same message id still reads back from the durable
+    // attempt record, so a second Host recomputes the same count instead of trusting what this call returned.
+    expect(reopened.routeAttemptStates().get(attemptId)?.pendingMessageIds).toEqual(['message:cold-pending'])
   })
 
   it('takes real work on the successor after the recovery: a new turn on the new Session, none on the retired one', async () => {

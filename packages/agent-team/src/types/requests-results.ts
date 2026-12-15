@@ -553,7 +553,12 @@ export type AgentTeamAbandonMemberSessionRejection =
 
 export type AgentTeamAbandonMemberSessionResult =
   /** The successor is bound and the attempt is abandoned: the address can take work again. */
-  | { readonly kind: 'restarted'; readonly receipt: AgentTeamOperationReceipt; readonly status: AgentTeamAgentMemberStatus }
+  | {
+    readonly kind: 'restarted'
+    readonly receipt: AgentTeamOperationReceipt
+    readonly status: AgentTeamAgentMemberStatus
+    readonly droppedInputCount: number
+  }
   /**
    * The successor is bound but the attempt's abandonment did not land, so the pause this
    * address owes is still owed: the same request retries and converges, and the block a

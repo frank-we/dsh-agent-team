@@ -2525,9 +2525,6 @@ export default class AgentTeam extends TypertRemoteService {
           .at(-1)
         : this.openRouteAttemptOf(address)
       if (attempt === undefined) return rejected('no-open-attempt')
-      // Without a live generation there is no cancel site, so the old durable queue would only sit in the
-      // retired Session instead of being discarded message by message: a switch that cannot discard it cleanly is refused.
-      if (!transitioned && handle === undefined && attempt.pendingMessageIds.length > 0) return rejected('pending-input-uncanceled')
       // The binding record names the successor, but the Host effects — retiring the old generation
       // before the successor can take over, then activating it — are proven only by the live state,
       // so a retry re-enters here and completes whichever of them is missing before the address recovers.
@@ -2549,6 +2546,7 @@ export default class AgentTeam extends TypertRemoteService {
           }
         }
       }
+      const inboxBefore = handle === undefined ? [] : this.queuedInputOf(handle.agent).map(message => message.id)
       if (!transitioned) {
         // The old generation's pending input leaves here message by message: the default cancel discards
         // each with a logged splice, and one it cannot discard refuses the switch — no successor inherits it.
@@ -2608,10 +2606,13 @@ export default class AgentTeam extends TypertRemoteService {
       }
       // The fold holds no paused attempt any more, so the pause diagnostic this address reported is resolved; any other diagnostic stays.
       this.diagnostics.clear(address, 'routePause')
+      const liveAfter = this.executionHandleFor(address)
+      if (liveAfter !== undefined) this.executionModels.read(address, liveAfter.agent)?.admission?.released()
       return Object.freeze({
         kind: 'restarted' as const,
         receipt,
         status: this.memberStatus(this.requireLedger().getMember(request.memberId) ?? member),
+        droppedInputCount: new Set([...attempt.pendingMessageIds, ...inboxBefore]).size,
       })
     })
   }
