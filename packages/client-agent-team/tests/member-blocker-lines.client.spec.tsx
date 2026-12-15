@@ -65,6 +65,8 @@ describe('a Member row with two blocking reasons', () => {
       expect(tip.getAttribute('tabindex')).toBe('0')
       expect(tip.getAttribute('aria-label')).toBe(zh.technicalDetails)
     }
+    // The phrase lives in the accessible name only; no visible copy of it stands on the row.
+    expect(block.textContent).not.toContain(zh.technicalDetails)
     fireEvent.click(tips[0]!)
     // The bubble is portalled beside the page, so read it from the document, not from the row.
     await waitFor(() => { expect(document.body.textContent).toContain(PRESET_DETAIL) })
