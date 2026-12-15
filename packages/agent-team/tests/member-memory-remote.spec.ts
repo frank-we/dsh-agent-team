@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it } from 'vitest'
-import { mkdir, symlink, writeFile } from 'node:fs/promises'
+import { chmod, mkdir, symlink, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { tmpdir } from 'node:os'
 import { mkdtemp } from 'node:fs/promises'
@@ -72,6 +72,33 @@ describe('memberMemory Remote: one snapshot per Member, relative paths, links na
     expect(joined.entries.map(entry => entry.path)).toEqual(home.entries.map(entry => entry.path))
     expect(joined.entries.map(entry => entry.name)).toEqual(['memory.md', 'notes', 'skills'])
     expect(joined.memberId).toBe(memberId)
+  })
+
+  it('answers a folder it could not read differently from an empty one, so the two states never look alike', async () => {
+    const { ctx, workspaceId } = await realHarness()
+    const project = await ctx.agentTeam.createProject({
+      requestId: requestId('project'), workspaceId, name: 'Blocked', description: 'Read failure at the boundary',
+    })
+    const member = await ctx.agentTeam.addMember({
+      requestId: requestId('member'), workspaceId, handle: 'blocked-notes', description: 'Owns an unreadable folder',
+      presetId: 'team-member', projectRefs: [project.project.projectRef],
+    })
+    const memberId = member.status.member.memberId
+    const root = dshHomePath('agent-team', 'members', memberMemoryDirectoryName(memberId))
+    await mkdir(join(root, 'notes'), { recursive: true })
+    await writeFile(join(root, 'memory.md'), '# index\n')
+    const readable = await ctx.agentTeam.memberMemory({ workspaceId, memberId })
+    expect(readable.unreadable).toEqual([])
+    await chmod(join(root, 'notes'), 0o000)
+    try {
+      const blocked = await ctx.agentTeam.memberMemory({ workspaceId, memberId })
+      expect(blocked.unreadable).toEqual([{ path: 'notes', kind: 'dir', reason: 'permission', code: 'EACCES' }])
+      expect(blocked.entries.find(entry => entry.name === 'notes')).toMatchObject({ kind: 'dir', children: [] })
+      // The reading that filed this card: these two answers used to be byte-identical.
+      expect(JSON.stringify(blocked)).not.toBe(JSON.stringify(readable))
+    } finally {
+      await chmod(join(root, 'notes'), 0o755)
+    }
   })
 
   it('rejects an archived Member with the archived wording every ref-addressed read uses', async () => {

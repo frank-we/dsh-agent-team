@@ -4096,7 +4096,7 @@ export default class AgentTeam extends TypertRemoteService {
       throw new Error(`Agent Member '${member.handle}' does not participate in Workspace '${request.workspaceId}'`)
     }
     const tree = await readMemberMemoryTree(member.privateMemoryPath)
-    return Object.freeze({ memberId: member.memberId, entries: tree.entries, truncated: tree.truncated })
+    return Object.freeze({ memberId: member.memberId, entries: tree.entries, truncated: tree.truncated, unreadable: tree.unreadable })
   }
 
   /** Agent-only start of a discussion or Task Thread; Project owners only. */

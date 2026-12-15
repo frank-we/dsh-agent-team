@@ -1761,8 +1761,23 @@ export type AgentTeamMemberMemoryNode =
   }
 
 /** One snapshot of a Member's private-memory tree; `truncated` says the node ceiling cut the listing short. */
+export type AgentTeamMemberMemoryUnreadableKind = 'dir' | 'file' | 'symlink'
+
+export type AgentTeamMemberMemoryUnreadableReason = 'permission' | 'not-found' | 'not-directory' | 'other'
+
+export interface AgentTeamMemberMemoryUnreadable {
+  /** Absolute-free path from the member root; `.` is the root itself. */
+  readonly path: string
+  readonly kind: AgentTeamMemberMemoryUnreadableKind
+  readonly reason: AgentTeamMemberMemoryUnreadableReason
+  /** The raw errno when the platform gave one; technical detail only, never the user-facing sentence. */
+  readonly code?: string | undefined
+}
+
 export interface AgentTeamMemberMemoryTree {
   readonly memberId: AgentTeamMemberId
   readonly entries: readonly AgentTeamMemberMemoryNode[]
   readonly truncated: boolean
+  /** What could not be read while listing: an absence here is never a way to say a folder is empty. */
+  readonly unreadable: readonly AgentTeamMemberMemoryUnreadable[]
 }

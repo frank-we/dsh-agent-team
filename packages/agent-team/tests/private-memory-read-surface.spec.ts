@@ -158,7 +158,7 @@ it('cell F④: the private-memory entrance is a read-only tree — no content, n
   const declaredFields = [...declared.matchAll(/readonly (\w+)\??:/g)].map(match => match[1] as string)
   expect(declaredFields.length, 'F④: the shape scan really read the memory declarations').toBeGreaterThan(5)
   expect([...new Set(declaredFields)].sort(), 'F④: the declared shape carries no content or host path')
-    .toEqual(['children', 'entries', 'kind', 'memberId', 'mtime', 'name', 'path', 'size', 'target', 'truncated'])
+    .toEqual(['children', 'code', 'entries', 'kind', 'memberId', 'mtime', 'name', 'path', 'reason', 'size', 'target', 'truncated', 'unreadable'])
 
   const { ctx, workspaceId } = await realHarness()
   const project = await ctx.agentTeam.createProject({
@@ -183,6 +183,12 @@ it('cell F④: the private-memory entrance is a read-only tree — no content, n
     expect(Object.keys(node).filter(key => /content|bytes|body|data/i.test(key)),
       `F④: node '${node.path}' carries no content field`).toEqual([])
     expect(node.path.startsWith('/'), `F④: node '${node.path}' is relative to the Member root`).toBe(false)
+  }
+  // The unreadable list is part of the same surface: a failure may name a path and a reason, and nothing else.
+  for (const entry of tree.unreadable) {
+    expect(Object.keys(entry).filter(key => /content|bytes|body|data/i.test(key)),
+      `F④: unreadable '${entry.path}' carries no content field`).toEqual([])
+    expect(entry.path.startsWith('/'), `F④: unreadable '${entry.path}' is relative to the Member root`).toBe(false)
   }
 })
 

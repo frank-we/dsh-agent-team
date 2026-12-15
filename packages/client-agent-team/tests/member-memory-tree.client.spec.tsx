@@ -19,6 +19,7 @@ const memberId = 'member:7d1f0000-0000-4000-8000-000000000001' as AgentTeamMembe
 const tree: AgentTeamMemberMemoryTree = {
   memberId,
   truncated: false,
+  unreadable: [],
   entries: [
     { name: 'memory.md', path: 'memory.md', kind: 'file', size: 12, mtime: '2026-12-11T00:00:00.000Z' },
     {
